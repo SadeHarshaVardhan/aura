@@ -1,0 +1,611 @@
+"""AURA - Your Personal AI Companion (Phase 1)
+
+Plain Flask backend: user profiles (students/adults/elderly), tasks &
+reminders, settings. All data lives in local JSON files under data/.
+No AI features in this phase.
+"""
+
+import os
+import re
+from datetime import datetime
+
+from dotenv import load_dotenv
+from flask import Flask, flash, jsonify, redirect, render_template, request, url_for
+
+from services import ai_service, voice_service
+from services.json_database import JsonDatabase, JsonSettings
+
+load_dotenv()
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.path.join(BASE_DIR, "data")
+
+app = Flask(__name__)
+app.secret_key = "aura-phase1-dev-secret"
+
+db = {
+    "student": JsonDatabase(os.path.join(DATA_DIR, "students.json")),
+    "adult": JsonDatabase(os.path.join(DATA_DIR, "adults.json")),
+    "elderly": JsonDatabase(os.path.join(DATA_DIR, "elderly.json")),
+}
+tasks_db = JsonDatabase(os.path.join(DATA_DIR, "tasks.json"))
+settings_db = JsonSettings(
+    os.path.join(DATA_DIR, "settings.json"),
+    defaults={"owner_name": "Owner", "time_format": "24h", "theme": "dark"},
+)
+
+USER_TYPE_LABELS = {"student": "Student", "adult": "Adult", "elderly": "Elderly"}
+PAGE_ENDPOINT = {"student": "students_page", "adult": "adults_page", "elderly": "elderly_page"}
+
+
+# ---------- helpers ----------
+
+def now():
+    return datetime.now()
+
+
+def today_str():
+    return now().strftime("%Y-%m-%d")
+
+
+def validate_age(value):
+    try:
+        age = int(value)
+    except (TypeError, ValueError):
+        return None
+    return age if 1 <= age <= 120 else None
+
+
+def validate_phone(value):
+    digits = re.sub(r"\D", "", value or "")
+    return 7 <= len(digits) <= 15
+
+
+def split_csv(value):
+    return [part.strip() for part in (value or "").split(",") if part.strip()]
+
+
+def find_user(user_type, user_id):
+    if user_type not in db or not user_id:
+        return None
+    return db[user_type].get(user_id)
+
+
+def user_display_name(user_type, user_id):
+    user = find_user(user_type, user_id)
+    return user["name"] if user else "Unknown"
+
+
+def log_activity(user_type, user_id, event):
+    user = find_user(user_type, user_id)
+    if not user:
+        return
+    activity = user.get("activity", [])
+    activity.insert(0, {"event": event, "timestamp": now().strftime("%Y-%m-%d %H:%M")})
+    db[user_type].update(user_id, {"activity": activity})
+
+
+def task_datetime(task):
+    try:
+        return datetime.strptime("{} {}".format(task["date"], task["time"]), "%Y-%m-%d %H:%M")
+    except (KeyError, ValueError):
+        return None
+
+
+def all_users_grouped():
+    return {
+        "student": db["student"].all(),
+        "adult": db["adult"].all(),
+        "elderly": db["elderly"].all(),
+    }
+
+
+def attach_user_name(task):
+    t = dict(task)
+    t["user_name"] = user_display_name(t.get("user_type"), t.get("user_id"))
+    return t
+
+
+def mention_users_payload():
+    """Trimmed {type: [{id, name}]} for the @mention autocomplete script tag -
+    avoids embedding full profile records (phone numbers, etc.) in page source."""
+    return {
+        user_type: [{"id": u["id"], "name": u["name"]} for u in users]
+        for user_type, users in all_users_grouped().items()
+    }
+
+
+@app.context_processor
+def inject_globals():
+    return {
+        "settings": settings_db.get_all(),
+        "chat_users": all_users_grouped(),
+        "mention_users": mention_users_payload(),
+    }
+
+
+# ---------- dashboard ----------
+
+@app.route("/")
+def dashboard():
+    users = all_users_grouped()
+    counts = {
+        "students": len(users["student"]),
+        "adults": len(users["adult"]),
+        "elderly": len(users["elderly"]),
+    }
+    counts["total"] = counts["students"] + counts["adults"] + counts["elderly"]
+
+    all_tasks = tasks_db.all()
+    today = today_str()
+    todays_tasks = sorted(
+        [attach_user_name(t) for t in all_tasks if t.get("date") == today and not t.get("completed")],
+        key=lambda t: t.get("time", ""),
+    )
+
+    current = now()
+    upcoming = []
+    for t in all_tasks:
+        if t.get("completed"):
+            continue
+        dt = task_datetime(t)
+        if dt and dt >= current:
+            upcoming.append((dt, t))
+    upcoming.sort(key=lambda pair: pair[0])
+    upcoming_reminders = [attach_user_name(t) for _, t in upcoming[:5]]
+
+    return render_template(
+        "dashboard.html",
+        active_page="dashboard",
+        counts=counts,
+        todays_tasks=todays_tasks,
+        upcoming_reminders=upcoming_reminders,
+    )
+
+
+# ---------- user sections ----------
+
+def build_user_record(user_type, form):
+    name = (form.get("name") or "").strip()
+    age = validate_age(form.get("age"))
+    errors = []
+    if not name:
+        errors.append("Name is required.")
+    if age is None:
+        errors.append("Age must be a number between 1 and 120.")
+
+    record = {"name": name, "age": age}
+
+    if user_type == "student":
+        klass = (form.get("class") or "").strip()
+        school = (form.get("school") or "").strip()
+        if not klass:
+            errors.append("Class is required.")
+        if not school:
+            errors.append("School name is required.")
+        record["class"] = klass
+        record["school"] = school
+        record["subjects"] = split_csv(form.get("subjects"))
+
+    elif user_type == "adult":
+        occupation = (form.get("occupation") or "").strip()
+        if not occupation:
+            errors.append("Occupation is required.")
+        record["occupation"] = occupation
+        record["interests"] = split_csv(form.get("interests"))
+
+    elif user_type == "elderly":
+        emergency_name = (form.get("emergency_name") or "").strip()
+        emergency_phone = (form.get("emergency_phone") or "").strip()
+        if not emergency_name:
+            errors.append("Emergency contact name is required.")
+        if not validate_phone(emergency_phone):
+            errors.append("Emergency phone number must be 7-15 digits.")
+        record["emergency_name"] = emergency_name
+        record["emergency_phone"] = emergency_phone
+
+    return record, errors
+
+
+@app.route("/students")
+def students_page():
+    return render_template("students.html", active_page="students", users=db["student"].all())
+
+
+@app.route("/adults")
+def adults_page():
+    return render_template("adults.html", active_page="adults", users=db["adult"].all())
+
+
+@app.route("/elderly")
+def elderly_page():
+    return render_template("elderly.html", active_page="elderly", users=db["elderly"].all())
+
+
+@app.route("/users/<user_type>/add", methods=["POST"])
+def add_user(user_type):
+    if user_type not in db:
+        flash("Unknown user type.", "error")
+        return redirect(url_for("dashboard"))
+
+    record, errors = build_user_record(user_type, request.form)
+    if errors:
+        for err in errors:
+            flash(err, "error")
+        return redirect(url_for(PAGE_ENDPOINT[user_type]))
+
+    record["activity"] = []
+    created = db[user_type].add(record)
+    log_activity(user_type, created["id"], "Profile created")
+    flash("{} '{}' added successfully.".format(USER_TYPE_LABELS[user_type], created["name"]), "success")
+    return redirect(url_for(PAGE_ENDPOINT[user_type]))
+
+
+@app.route("/users/<user_type>/edit/<user_id>", methods=["POST"])
+def edit_user(user_type, user_id):
+    if user_type not in db or not find_user(user_type, user_id):
+        flash("User not found.", "error")
+        return redirect(url_for("dashboard"))
+
+    record, errors = build_user_record(user_type, request.form)
+    if errors:
+        for err in errors:
+            flash(err, "error")
+        return redirect(url_for(PAGE_ENDPOINT[user_type]))
+
+    db[user_type].update(user_id, record)
+    log_activity(user_type, user_id, "Profile updated")
+    flash("{} '{}' updated successfully.".format(USER_TYPE_LABELS[user_type], record["name"]), "success")
+    return redirect(url_for(PAGE_ENDPOINT[user_type]))
+
+
+@app.route("/users/<user_type>/delete/<user_id>", methods=["POST"])
+def delete_user(user_type, user_id):
+    if user_type not in db:
+        flash("Unknown user type.", "error")
+        return redirect(url_for("dashboard"))
+
+    user = find_user(user_type, user_id)
+    if not user:
+        flash("User not found.", "error")
+        return redirect(url_for(PAGE_ENDPOINT[user_type]))
+
+    db[user_type].delete(user_id)
+    tasks_db.delete_where(lambda t: t.get("user_id") == user_id and t.get("user_type") == user_type)
+    flash("{} '{}' and related tasks deleted.".format(USER_TYPE_LABELS[user_type], user["name"]), "success")
+    return redirect(url_for(PAGE_ENDPOINT[user_type]))
+
+
+@app.route("/profile/<user_type>/<user_id>")
+def profile(user_type, user_id):
+    user = find_user(user_type, user_id)
+    if not user:
+        flash("User not found.", "error")
+        return redirect(url_for("dashboard"))
+
+    user_tasks = [t for t in tasks_db.all() if t.get("user_id") == user_id and t.get("user_type") == user_type]
+    pending = sorted(
+        [t for t in user_tasks if not t.get("completed")],
+        key=lambda t: (t.get("date", ""), t.get("time", "")),
+    )
+    completed = sorted(
+        [t for t in user_tasks if t.get("completed")],
+        key=lambda t: (t.get("date", ""), t.get("time", "")),
+        reverse=True,
+    )
+
+    current = now()
+    reminders = []
+    for t in pending:
+        dt = task_datetime(t)
+        if dt and dt >= current:
+            reminders.append((dt, t))
+    reminders.sort(key=lambda pair: pair[0])
+    reminders = [t for _, t in reminders]
+
+    return render_template(
+        "profile.html",
+        active_page=PAGE_ENDPOINT[user_type].replace("_page", ""),
+        user=user,
+        user_type=user_type,
+        type_label=USER_TYPE_LABELS[user_type],
+        back_url=url_for(PAGE_ENDPOINT[user_type]),
+        pending_tasks=pending,
+        completed_tasks=completed,
+        reminders=reminders,
+        activity=user.get("activity", []),
+    )
+
+
+# ---------- tasks & reminders ----------
+
+@app.route("/tasks")
+def tasks_page():
+    all_tasks = tasks_db.all()
+    pending = sorted(
+        [attach_user_name(t) for t in all_tasks if not t.get("completed")],
+        key=lambda t: (t.get("date", ""), t.get("time", "")),
+    )
+    completed = sorted(
+        [attach_user_name(t) for t in all_tasks if t.get("completed")],
+        key=lambda t: (t.get("date", ""), t.get("time", "")),
+        reverse=True,
+    )
+    return render_template(
+        "tasks.html",
+        active_page="tasks",
+        pending_tasks=pending,
+        completed_tasks=completed,
+        users=all_users_grouped(),
+    )
+
+
+def create_task(data):
+    """Shared by the manual Add Task modal and the AI chat confirm step.
+    `data` just needs a `.get(key)` method (works for request.form or a dict)."""
+    title = (data.get("title") or "").strip()
+    description = (data.get("description") or "").strip()
+    user_choice = data.get("user_choice") or ""
+    user_type, _, user_id = user_choice.partition(":")
+    date = (data.get("date") or "").strip()
+    time_ = (data.get("time") or "").strip()
+
+    errors = []
+    if not title:
+        errors.append("Task title is required.")
+    if not find_user(user_type, user_id):
+        errors.append("A valid associated user is required.")
+    if not date:
+        errors.append("Date is required.")
+    if not time_:
+        errors.append("Time is required.")
+    if date and time_:
+        try:
+            datetime.strptime("{} {}".format(date, time_), "%Y-%m-%d %H:%M")
+        except ValueError:
+            errors.append("Invalid date or time.")
+
+    if errors:
+        return None, errors
+
+    task = tasks_db.add({
+        "title": title,
+        "description": description,
+        "user_type": user_type,
+        "user_id": user_id,
+        "date": date,
+        "time": time_,
+        "completed": False,
+    })
+    log_activity(user_type, user_id, "Task added: {}".format(title))
+    return task, []
+
+
+@app.route("/tasks/add", methods=["POST"])
+def add_task():
+    task, errors = create_task(request.form)
+    if errors:
+        for err in errors:
+            flash(err, "error")
+        return redirect(url_for("tasks_page"))
+
+    flash("Task '{}' added successfully.".format(task["title"]), "success")
+    return redirect(url_for("tasks_page"))
+
+
+@app.route("/tasks/complete/<task_id>", methods=["POST"])
+def toggle_task(task_id):
+    task = tasks_db.get(task_id)
+    if not task:
+        flash("Task not found.", "error")
+        return redirect(url_for("tasks_page"))
+
+    new_status = not task.get("completed", False)
+    tasks_db.update(task_id, {"completed": new_status})
+    if new_status:
+        log_activity(task.get("user_type"), task.get("user_id"), "Task completed: {}".format(task.get("title")))
+        flash("Task '{}' marked completed.".format(task["title"]), "success")
+    else:
+        log_activity(task.get("user_type"), task.get("user_id"), "Task reopened: {}".format(task.get("title")))
+        flash("Task '{}' marked pending.".format(task["title"]), "success")
+    return redirect(url_for("tasks_page"))
+
+
+@app.route("/tasks/delete/<task_id>", methods=["POST"])
+def delete_task(task_id):
+    task = tasks_db.get(task_id)
+    if not task:
+        flash("Task not found.", "error")
+        return redirect(url_for("tasks_page"))
+
+    tasks_db.delete(task_id)
+    flash("Task '{}' deleted.".format(task["title"]), "success")
+    return redirect(url_for("tasks_page"))
+
+
+# ---------- AI chat ----------
+
+def match_users(person_name):
+    """Case-insensitive substring match of person_name against every user's
+    name. Returns a list of {"type", "id", "name"} candidates."""
+    if not person_name:
+        return []
+    needle = person_name.strip().lower()
+    if not needle:
+        return []
+    matches = []
+    for user_type, users in all_users_grouped().items():
+        for u in users:
+            if needle in u["name"].lower() or u["name"].lower() in needle:
+                matches.append({"type": user_type, "id": u["id"], "name": u["name"]})
+    return matches
+
+
+def extract_mentions(message):
+    """Find every '@Name' mention in message that matches a known profile.
+    Exact (case-insensitive) name match only - the assistant's @ autocomplete
+    always inserts the full name, so this stays reliable without needing a
+    fuzzy regex. Returns a de-duplicated list of {"type", "id", "name"}."""
+    lowered = (message or "").lower()
+    seen = set()
+    mentions = []
+    for user_type, users in all_users_grouped().items():
+        for u in users:
+            key = (user_type, u["id"])
+            if key in seen:
+                continue
+            if "@" + u["name"].lower() in lowered:
+                seen.add(key)
+                mentions.append({"type": user_type, "id": u["id"], "name": u["name"]})
+    return mentions
+
+
+def format_person_schedule(mention):
+    """Plain-text (no AI call) summary of one person's pending tasks,
+    soonest first - deterministic, so it can't hallucinate task data."""
+    user = find_user(mention["type"], mention["id"])
+    if not user:
+        return "{} - I couldn't find that profile anymore.".format(mention["name"])
+
+    pending = [
+        t for t in tasks_db.all()
+        if t.get("user_type") == mention["type"] and t.get("user_id") == mention["id"]
+        and not t.get("completed")
+    ]
+    if not pending:
+        return "{} has no upcoming tasks or reminders scheduled.".format(user["name"])
+
+    pending.sort(key=lambda t: (t.get("date") or "9999-99-99", t.get("time") or "99:99"))
+    lines = ["{}'s upcoming tasks:".format(user["name"])]
+    for t in pending:
+        when = " ".join(part for part in (t.get("date"), t.get("time")) if part)
+        lines.append("- {} ({})".format(t.get("title") or "Untitled", when or "no date/time set"))
+    return "\n".join(lines)
+
+
+@app.route("/chat", methods=["POST"])
+def chat():
+    payload = request.get_json(silent=True) or {}
+    message = (payload.get("message") or "").strip()
+    history = payload.get("history") or []
+
+    if not message:
+        return jsonify({"type": "message", "reply": "Say something and I'll take a look."})
+
+    mentions = extract_mentions(message)
+    if mentions:
+        reply = "\n\n".join(format_person_schedule(m) for m in mentions)
+        return jsonify({"type": "message", "reply": reply})
+
+    try:
+        if ai_service.detect_intent(message) == "schedule":
+            details = ai_service.extract_task_details(message, today_str())
+            if details:
+                matches = match_users(details["person_name"])
+                best_guess = ""
+                if len(matches) == 1:
+                    best_guess = "{}:{}".format(matches[0]["type"], matches[0]["id"])
+                return jsonify({
+                    "type": "confirm",
+                    "reply": "Here's what I'll schedule - check the details and confirm:",
+                    "task": {
+                        "title": details["title"],
+                        "description": details["description"],
+                        "date": details["date"],
+                        "time": details["time"],
+                        "user_choice": best_guess,
+                    },
+                    "user_matches": matches,
+                })
+        reply = ai_service.chat_reply(message, history)
+        return jsonify({"type": "message", "reply": reply})
+    except Exception:
+        return jsonify({
+            "type": "message",
+            "reply": "Sorry, I couldn't reach the AI service. Check your GROQ_API_KEY and network connection.",
+        })
+
+
+@app.route("/chat/confirm", methods=["POST"])
+def chat_confirm():
+    payload = request.get_json(silent=True) or {}
+    task, errors = create_task(payload)
+    if errors:
+        return jsonify({"success": False, "errors": errors})
+    return jsonify({"success": True, "reply": "Done! I've scheduled '{}'.".format(task["title"])})
+
+
+@app.route("/chat/voice", methods=["POST"])
+def chat_voice():
+    audio_file = request.files.get("audio")
+    if not audio_file:
+        return jsonify({"success": False, "error": "No audio received."})
+
+    try:
+        text = voice_service.transcribe_wav(audio_file.read())
+    except Exception:
+        return jsonify({
+            "success": False,
+            "error": "Voice transcription isn't available. Make sure openai-whisper is installed.",
+        })
+
+    if not text:
+        return jsonify({"success": False, "error": "Didn't catch that - try again."})
+    return jsonify({"success": True, "text": text})
+
+
+@app.route("/assistant")
+def assistant_page():
+    return render_template("assistant.html", active_page="assistant")
+
+
+# ---------- settings ----------
+
+@app.route("/settings")
+def settings_page():
+    return render_template("settings.html", active_page="settings")
+
+
+@app.route("/settings/save", methods=["POST"])
+def save_settings():
+    owner_name = (request.form.get("owner_name") or "").strip()
+    time_format = request.form.get("time_format")
+    theme = request.form.get("theme")
+
+    errors = []
+    if not owner_name:
+        errors.append("Owner name is required.")
+    if time_format not in ("12h", "24h"):
+        errors.append("Invalid time format.")
+    if theme not in ("dark", "light"):
+        errors.append("Invalid theme.")
+
+    if errors:
+        for err in errors:
+            flash(err, "error")
+        return redirect(url_for("settings_page"))
+
+    settings_db.update({"owner_name": owner_name, "time_format": time_format, "theme": theme})
+    flash("Settings saved successfully.", "success")
+    return redirect(url_for("settings_page"))
+
+
+@app.route("/settings/theme", methods=["POST"])
+def set_theme():
+    payload = request.get_json(silent=True) or {}
+    theme = payload.get("theme")
+    if theme not in ("dark", "light"):
+        return jsonify({"success": False}), 400
+    settings_db.update({"theme": theme})
+    return jsonify({"success": True})
+
+
+@app.route("/settings/clear-completed", methods=["POST"])
+def clear_completed():
+    removed = tasks_db.delete_where(lambda t: t.get("completed"))
+    flash("Cleared {} completed task(s).".format(removed), "success")
+    return redirect(url_for("settings_page"))
+
+
+if __name__ == "__main__":
+    app.run(debug=True)
