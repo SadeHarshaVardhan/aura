@@ -505,6 +505,114 @@ a {
   margin-top: 0.25rem;
 }
 
+/* Vision page (simulation / face register / face recognize) */
+.vision-stream-wrap {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background-color: var(--bg);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.vision-stream {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.vision-placeholder {
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+
+.vision-stream-wrap-big {
+  max-height: 70vh;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.vision-fullscreen-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 5;
+  background: rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  color: #fff;
+  border-radius: 6px;
+  padding: 0.35rem 0.5rem;
+  font-size: 1rem;
+  line-height: 1;
+}
+
+.vision-fullscreen-btn:hover {
+  background: rgba(0, 0, 0, 0.75);
+}
+
+.vision-stream-wrap:fullscreen {
+  max-height: none;
+  background: #000;
+}
+
+.vision-stream-wrap:fullscreen .vision-stream {
+  object-fit: contain;
+}
+
+.vision-greeting-card {
+  background-color: rgba(122, 31, 43, 0.12);
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  padding: 1rem 1.25rem;
+}
+
+.vision-greeting-name {
+  font-size: 1.3rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 0.5rem;
+}
+
+.vision-schedule-list {
+  margin: 0;
+}
+
+.vision-schedule-list li {
+  color: var(--text-primary);
+  font-size: 0.95rem;
+}
+
+/* Compact camera widget embedded in the Aura assistant page */
+.cam-widget {
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 0.75rem;
+  margin-bottom: 0.75rem;
+  background-color: var(--bg-elevated);
+}
+
+.cam-widget .vision-stream-wrap {
+  max-width: 220px;
+  aspect-ratio: 4 / 3;
+  margin-bottom: 0.5rem;
+}
+
+.cam-widget-modes {
+  display: flex;
+  gap: 0.4rem;
+  margin-bottom: 0.5rem;
+}
+
+.cam-widget-modes .btn.active {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
 /* Responsive */
 @media (max-width: 767.98px) {
   .sidebar {

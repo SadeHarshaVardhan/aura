@@ -2,3 +2,5 @@ Flask==3.0.3
 python-dotenv==1.0.1
 groq==1.7.0
 openai-whisper==20231117
+opencv-contrib-python==5.1.0.95
+ultralytics==8.4.230

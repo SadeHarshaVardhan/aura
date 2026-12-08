@@ -350,4 +350,174 @@ document.addEventListener("DOMContentLoaded", function () {
       else startRecording();
     });
   }
+
+  // ---------- compact camera widget (face register / recognize) ----------
+
+  const camToggle = document.getElementById("camToggle");
+  const camWidget = document.getElementById("camWidget");
+  const camStream = document.getElementById("camStream");
+  const camPlaceholder = document.getElementById("camPlaceholder");
+  const camModeButtons = camWidget ? camWidget.querySelectorAll("[data-cam-mode]") : [];
+  const camRegisterFields = document.getElementById("camRegisterFields");
+  const camRegisterName = document.getElementById("camRegisterName");
+  const camStartBtn = document.getElementById("camStartBtn");
+  const camCaptureBtn = document.getElementById("camCaptureBtn");
+  const camStopBtn = document.getElementById("camStopBtn");
+  const camStatus = document.getElementById("camStatus");
+  const camStatusBadge = document.getElementById("camStatusBadge");
+
+  if (camToggle && camWidget) {
+    let camMode = "recognize";
+    let camActive = false;
+    let camPollTimer = null;
+
+    function bust(url) {
+      return url + "?t=" + Date.now();
+    }
+
+    function setCamMode(mode) {
+      camMode = mode;
+      camModeButtons.forEach(function (btn) {
+        btn.classList.toggle("active", btn.dataset.camMode === mode);
+      });
+      camRegisterFields.classList.toggle("d-none", mode !== "register");
+      camCaptureBtn.classList.toggle("d-none", mode !== "register");
+    }
+
+    function updateCamStatusBadge() {
+      if (!camStatusBadge) return;
+      if (!camActive) camStatusBadge.textContent = "Camera off";
+      else if (camMode === "register") camStatusBadge.textContent = "Registering...";
+      else camStatusBadge.textContent = "Recognizing...";
+    }
+
+    function stopCamPolling() {
+      if (camPollTimer) {
+        clearInterval(camPollTimer);
+        camPollTimer = null;
+      }
+    }
+
+    function resetCamUI() {
+      camStream.src = "";
+      camStream.classList.add("d-none");
+      camPlaceholder.classList.remove("d-none");
+      camStartBtn.classList.remove("d-none");
+      camStartBtn.disabled = false;
+      camStopBtn.classList.add("d-none");
+      camCaptureBtn.classList.add("d-none");
+      camModeButtons.forEach(function (btn) { btn.disabled = false; });
+      camActive = false;
+      stopCamPolling();
+      updateCamStatusBadge();
+    }
+
+    function pollCamRecognize() {
+      fetch("/vision/recognize/status")
+        .then(function (res) { return res.json(); })
+        .then(function (data) {
+          if (!data.active || !data.event) return;
+          const text = data.event.greeting + (data.event.schedule_text ? "\n\n" + data.event.schedule_text : "");
+          addBubble("assistant", text);
+          history.push({ role: "assistant", content: text });
+          speak(data.event.greeting);
+        })
+        .catch(function () {});
+    }
+
+    function activateCamUI(mode) {
+      camActive = true;
+      setCamMode(mode);
+      const streamUrl = mode === "register" ? "/vision/faces/stream" : "/vision/recognize/stream";
+      camStream.src = bust(streamUrl);
+      camStream.classList.remove("d-none");
+      camPlaceholder.classList.add("d-none");
+      camStartBtn.classList.add("d-none");
+      camStopBtn.classList.remove("d-none");
+      camModeButtons.forEach(function (btn) { btn.disabled = true; });
+      updateCamStatusBadge();
+      if (mode === "recognize") {
+        camPollTimer = setInterval(pollCamRecognize, 1500);
+      }
+    }
+
+    // Sync with the camera's real state on load - it's one shared
+    // resource, so a mode started from the Vision page (or a previous
+    // visit here) should show correctly instead of always "Camera off".
+    fetch("/vision/status")
+      .then(function (res) { return res.json(); })
+      .then(function (data) {
+        if (data.mode === "face_watch") activateCamUI("recognize");
+        else if (data.mode === "face_register") activateCamUI("register");
+        else if (data.mode === "simulation") {
+          if (camStatusBadge) camStatusBadge.textContent = "Camera busy (Simulation running on Vision page)";
+          camStartBtn.disabled = true;
+        }
+      })
+      .catch(function () {});
+
+    camToggle.addEventListener("click", function () {
+      camWidget.classList.toggle("d-none");
+    });
+
+    camModeButtons.forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        if (camActive) return;
+        setCamMode(btn.dataset.camMode);
+      });
+    });
+
+    camStartBtn.addEventListener("click", function () {
+      camStatus.textContent = "";
+      const startUrl = camMode === "register" ? "/vision/faces/start" : "/vision/recognize/start";
+      fetch(startUrl, { method: "POST" })
+        .then(function (res) { return res.json(); })
+        .then(function (data) {
+          if (!data.success) {
+            camStatus.textContent = data.error || "Could not start the camera.";
+            return;
+          }
+          activateCamUI(camMode);
+        })
+        .catch(function () {
+          camStatus.textContent = "Could not reach the server.";
+        });
+    });
+
+    camCaptureBtn.addEventListener("click", function () {
+      const name = camRegisterName.value.trim();
+      if (!name) {
+        camStatus.textContent = "Enter a name first.";
+        return;
+      }
+      camStatus.textContent = "Capturing...";
+      camCaptureBtn.disabled = true;
+      fetch("/vision/faces/capture", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: name, user_choice: "" }),
+      })
+        .then(function (res) { return res.json(); })
+        .then(function (data) {
+          camCaptureBtn.disabled = false;
+          if (!data.success) {
+            camStatus.textContent = data.error || "Couldn't capture a face.";
+            return;
+          }
+          camStatus.textContent = "";
+          camRegisterName.value = "";
+          addBubble("assistant", "Registered " + data.face.name + " - I'll recognize them from now on.");
+        })
+        .catch(function () {
+          camCaptureBtn.disabled = false;
+          camStatus.textContent = "Could not reach the server.";
+        });
+    });
+
+    camStopBtn.addEventListener("click", function () {
+      const stopUrl = camMode === "register" ? "/vision/faces/stop" : "/vision/recognize/stop";
+      fetch(stopUrl, { method: "POST" }).catch(function () {});
+      resetCamUI();
+    });
+  }
 });

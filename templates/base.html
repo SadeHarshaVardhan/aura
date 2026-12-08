@@ -35,6 +35,9 @@
       <li class="{{ 'active' if active_page == 'tasks' else '' }}">
         <a href="{{ url_for('tasks_page') }}"><i class="bi bi-check2-square"></i> Tasks &amp; Reminders</a>
       </li>
+      <li class="{{ 'active' if active_page == 'vision' else '' }}">
+        <a href="{{ url_for('vision_page') }}"><i class="bi bi-camera-video"></i> Vision</a>
+      </li>
       <li class="{{ 'active' if active_page == 'settings' else '' }}">
         <a href="{{ url_for('settings_page') }}"><i class="bi bi-gear"></i> Settings</a>
       </li>

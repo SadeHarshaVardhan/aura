@@ -7,12 +7,13 @@ No AI features in this phase.
 
 import os
 import re
+import time
 from datetime import datetime
 
 from dotenv import load_dotenv
-from flask import Flask, flash, jsonify, redirect, render_template, request, url_for
+from flask import Flask, Response, flash, jsonify, redirect, render_template, request, url_for
 
-from services import ai_service, voice_service
+from services import ai_service, camera_service, face_service, voice_service
 from services.json_database import JsonDatabase, JsonSettings
 
 load_dotenv()
@@ -106,6 +107,16 @@ def attach_user_name(task):
     return t
 
 
+def attach_linked_name(face):
+    f = dict(face)
+    f["linked_name"] = (
+        user_display_name(face["user_type"], face["user_id"])
+        if face.get("user_type") and face.get("user_id")
+        else None
+    )
+    return f
+
+
 def mention_users_payload():
     """Trimmed {type: [{id, name}]} for the @mention autocomplete script tag -
     avoids embedding full profile records (phone numbers, etc.) in page source."""
@@ -126,16 +137,9 @@ def inject_globals():
 
 # ---------- dashboard ----------
 
-@app.route("/")
-def dashboard():
-    users = all_users_grouped()
-    counts = {
-        "students": len(users["student"]),
-        "adults": len(users["adult"]),
-        "elderly": len(users["elderly"]),
-    }
-    counts["total"] = counts["students"] + counts["adults"] + counts["elderly"]
-
+def get_today_and_upcoming(upcoming_limit=5):
+    """(todays_tasks, upcoming_reminders) - shared by the dashboard and
+    Aura's "what's on my schedule" chat query."""
     all_tasks = tasks_db.all()
     today = today_str()
     todays_tasks = sorted(
@@ -152,7 +156,22 @@ def dashboard():
         if dt and dt >= current:
             upcoming.append((dt, t))
     upcoming.sort(key=lambda pair: pair[0])
-    upcoming_reminders = [attach_user_name(t) for _, t in upcoming[:5]]
+    upcoming_reminders = [attach_user_name(t) for _, t in upcoming[:upcoming_limit]]
+
+    return todays_tasks, upcoming_reminders
+
+
+@app.route("/")
+def dashboard():
+    users = all_users_grouped()
+    counts = {
+        "students": len(users["student"]),
+        "adults": len(users["adult"]),
+        "elderly": len(users["elderly"]),
+    }
+    counts["total"] = counts["students"] + counts["adults"] + counts["elderly"]
+
+    todays_tasks, upcoming_reminders = get_today_and_upcoming()
 
     return render_template(
         "dashboard.html",
@@ -483,6 +502,49 @@ def format_person_schedule(mention):
     return "\n".join(lines)
 
 
+QUERY_PHRASES = (
+    "my schedule", "my tasks", "my reminders", "today's tasks", "todays tasks",
+    "today's schedule", "todays schedule", "what's on my schedule", "whats on my schedule",
+    "what do i have today", "what's on today", "whats on today", "my to-do", "my todo",
+    "pending tasks", "anything scheduled", "what's scheduled", "whats scheduled",
+)
+
+
+def is_schedule_query(message):
+    """True for "what's on my schedule today"-style questions - checked
+    before the task-creation intent so "remind"/"task" in a query doesn't
+    get misread as a request to create a new one."""
+    lowered = (message or "").lower()
+    return any(phrase in lowered for phrase in QUERY_PHRASES)
+
+
+def format_today_schedule():
+    """Plain-text (no AI call) summary of today's tasks plus upcoming
+    reminders across everyone - the same data as the dashboard."""
+    todays_tasks, upcoming_reminders = get_today_and_upcoming()
+
+    lines = []
+    if todays_tasks:
+        lines.append("Today's tasks:")
+        for t in todays_tasks:
+            lines.append("- {} ({}) - {}".format(
+                t.get("title") or "Untitled", t.get("time") or "no time set", t.get("user_name"),
+            ))
+    else:
+        lines.append("Nothing scheduled for today.")
+
+    if upcoming_reminders:
+        lines.append("")
+        lines.append("Upcoming reminders:")
+        for t in upcoming_reminders:
+            when = " ".join(part for part in (t.get("date"), t.get("time")) if part)
+            lines.append("- {} ({}) - {}".format(
+                t.get("title") or "Untitled", when or "no date/time set", t.get("user_name"),
+            ))
+
+    return "\n".join(lines)
+
+
 @app.route("/chat", methods=["POST"])
 def chat():
     payload = request.get_json(silent=True) or {}
@@ -496,6 +558,9 @@ def chat():
     if mentions:
         reply = "\n\n".join(format_person_schedule(m) for m in mentions)
         return jsonify({"type": "message", "reply": reply})
+
+    if is_schedule_query(message):
+        return jsonify({"type": "message", "reply": format_today_schedule()})
 
     try:
         if ai_service.detect_intent(message) == "schedule":
@@ -559,6 +624,165 @@ def assistant_page():
     return render_template("assistant.html", active_page="assistant")
 
 
+# ---------- vision (simulation + face recognition) ----------
+
+RECOGNIZE_COOLDOWN_SECONDS = 60
+_recognize_last_greet = {}
+_recognize_event_id = 0
+
+
+@app.route("/vision")
+def vision_page():
+    return render_template(
+        "vision.html",
+        active_page="vision",
+        faces=[attach_linked_name(f) for f in face_service.list_faces()],
+        camera_mode=camera_service.manager.get_mode(),
+    )
+
+
+@app.route("/vision/status")
+def vision_status():
+    """Lets any page (Vision, or the compact widget on Aura) sync its UI
+    to the camera's real current mode on load, instead of assuming
+    "off" - the camera is a single shared resource, so a mode started
+    from one page is visible from any other."""
+    return jsonify({"mode": camera_service.manager.get_mode()})
+
+
+@app.route("/vision/simulation/start", methods=["POST"])
+def vision_simulation_start():
+    ok, error = camera_service.manager.switch_mode(camera_service.MODE_SIMULATION)
+    return jsonify({"success": ok, "error": error})
+
+
+@app.route("/vision/simulation/stop", methods=["POST"])
+def vision_simulation_stop():
+    camera_service.manager.stop()
+    return jsonify({"success": True})
+
+
+@app.route("/vision/simulation/stream")
+def vision_simulation_stream():
+    return Response(
+        camera_service.manager.mjpeg_generator(camera_service.MODE_SIMULATION),
+        mimetype="multipart/x-mixed-replace; boundary=frame",
+    )
+
+
+@app.route("/vision/faces/start", methods=["POST"])
+def vision_faces_start():
+    ok, error = camera_service.manager.switch_mode(camera_service.MODE_FACE_REGISTER)
+    return jsonify({"success": ok, "error": error})
+
+
+@app.route("/vision/faces/stop", methods=["POST"])
+def vision_faces_stop():
+    camera_service.manager.stop()
+    return jsonify({"success": True})
+
+
+@app.route("/vision/faces/stream")
+def vision_faces_stream():
+    return Response(
+        camera_service.manager.mjpeg_generator(camera_service.MODE_FACE_REGISTER),
+        mimetype="multipart/x-mixed-replace; boundary=frame",
+    )
+
+
+@app.route("/vision/faces/capture", methods=["POST"])
+def vision_faces_capture():
+    payload = request.get_json(silent=True) or {}
+    name = (payload.get("name") or "").strip()
+    user_choice = payload.get("user_choice") or ""
+    user_type, _, user_id = user_choice.partition(":")
+
+    if not name:
+        return jsonify({"success": False, "error": "Name is required."})
+    if camera_service.manager.get_mode() != camera_service.MODE_FACE_REGISTER:
+        return jsonify({"success": False, "error": "Start the camera first."})
+
+    samples = []
+    for _ in range(face_service.MAX_CAPTURE_SAMPLES):
+        frame = camera_service.manager.get_raw_frame()
+        if frame is not None:
+            _, crop = face_service.detect_face(frame)
+            if crop is not None:
+                samples.append(crop)
+        if len(samples) >= face_service.MAX_CAPTURE_SAMPLES:
+            break
+        time.sleep(0.2)
+
+    record, error = face_service.register(name, user_type, user_id, samples)
+    if error:
+        return jsonify({"success": False, "error": error})
+    return jsonify({"success": True, "face": {"id": record["id"], "name": record["name"]}})
+
+
+@app.route("/vision/faces/delete/<face_id>", methods=["POST"])
+def vision_faces_delete(face_id):
+    face_service.delete(face_id)
+    flash("Face removed.", "success")
+    return redirect(url_for("vision_page"))
+
+
+@app.route("/vision/recognize/start", methods=["POST"])
+def vision_recognize_start():
+    ok, error = camera_service.manager.switch_mode(camera_service.MODE_FACE_WATCH)
+    return jsonify({"success": ok, "error": error})
+
+
+@app.route("/vision/recognize/stop", methods=["POST"])
+def vision_recognize_stop():
+    camera_service.manager.stop()
+    return jsonify({"success": True})
+
+
+@app.route("/vision/recognize/stream")
+def vision_recognize_stream():
+    return Response(
+        camera_service.manager.mjpeg_generator(camera_service.MODE_FACE_WATCH),
+        mimetype="multipart/x-mixed-replace; boundary=frame",
+    )
+
+
+@app.route("/vision/recognize/status")
+def vision_recognize_status():
+    global _recognize_event_id
+
+    if camera_service.manager.get_mode() != camera_service.MODE_FACE_WATCH:
+        return jsonify({"active": False, "event": None})
+
+    result = camera_service.manager.get_watch_result()
+    if not result:
+        return jsonify({"active": True, "event": None})
+
+    face = result["face"]
+    face_id = face["id"]
+    now_ts = time.time()
+    if now_ts - _recognize_last_greet.get(face_id, 0) < RECOGNIZE_COOLDOWN_SECONDS:
+        return jsonify({"active": True, "event": None})
+
+    _recognize_last_greet[face_id] = now_ts
+    _recognize_event_id += 1
+
+    schedule_text = None
+    if face.get("user_type") and face.get("user_id") and find_user(face["user_type"], face["user_id"]):
+        schedule_text = format_person_schedule(
+            {"type": face["user_type"], "id": face["user_id"], "name": face["name"]}
+        )
+
+    return jsonify({
+        "active": True,
+        "event": {
+            "event_id": _recognize_event_id,
+            "name": face["name"],
+            "greeting": "Hey, hi {}!".format(face["name"]),
+            "schedule_text": schedule_text,
+        },
+    })
+
+
 # ---------- settings ----------
 
 @app.route("/settings")
@@ -608,4 +832,7 @@ def clear_completed():
 
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    # threaded=True: the /vision/*/stream MJPEG endpoints hold a connection
+    # open, which would otherwise stall every other request (status polls,
+    # page loads) behind the dev server's single worker thread.
+    app.run(debug=True, threaded=True)

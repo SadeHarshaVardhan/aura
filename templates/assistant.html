@@ -7,13 +7,39 @@
       <h1 class="page-heading mb-0"><i class="bi bi-stars"></i> Aura</h1>
       <p class="text-muted mb-0 small">Ask anything, say "remind me to..." to schedule, or type @ to pull up someone's tasks.</p>
     </div>
-    <button id="speakerToggle" class="btn-speaker" type="button" aria-label="Toggle spoken replies" title="Aura will speak replies aloud">
-      <i class="bi bi-volume-up-fill"></i>
-    </button>
+    <div class="d-flex gap-2">
+      <button id="camToggle" class="btn-speaker" type="button" aria-label="Toggle camera panel" title="Face recognition / registration">
+        <i class="bi bi-camera-video"></i>
+      </button>
+      <button id="speakerToggle" class="btn-speaker" type="button" aria-label="Toggle spoken replies" title="Aura will speak replies aloud">
+        <i class="bi bi-volume-up-fill"></i>
+      </button>
+    </div>
+  </div>
+
+  <div id="camWidget" class="cam-widget d-none">
+    <div class="cam-widget-modes">
+      <button type="button" class="btn btn-sm btn-outline-light active" data-cam-mode="recognize">Recognize</button>
+      <button type="button" class="btn btn-sm btn-outline-light" data-cam-mode="register">Register</button>
+      <span id="camStatusBadge" class="text-muted small ms-auto align-self-center">Camera off</span>
+    </div>
+    <div class="vision-stream-wrap">
+      <img id="camStream" class="vision-stream d-none" alt="Camera preview">
+      <div id="camPlaceholder" class="vision-placeholder">Camera off</div>
+    </div>
+    <div id="camRegisterFields" class="mb-2 d-none">
+      <input type="text" id="camRegisterName" class="form-control form-control-sm" placeholder="Name">
+    </div>
+    <div class="d-flex gap-2">
+      <button id="camStartBtn" type="button" class="btn btn-outline-light btn-sm">Start Camera</button>
+      <button id="camCaptureBtn" type="button" class="btn btn-accent btn-sm d-none">Capture Face</button>
+      <button id="camStopBtn" type="button" class="btn btn-outline-light btn-sm d-none">Stop</button>
+    </div>
+    <p id="camStatus" class="small text-muted mt-2 mb-0"></p>
   </div>
 
   <div id="assistantMessages" class="assistant-messages">
-    <div class="chat-bubble assistant">Hi, I'm Aura. Ask me anything, ask me to schedule a reminder, or type <strong>@</strong> followed by a name to see that person's upcoming tasks.</div>
+    <div class="chat-bubble assistant">Hi, I'm Aura. Ask me anything, ask me to schedule a reminder, or type <strong>@</strong> followed by a name to see that person's upcoming tasks. You can also open the camera above to register a face or get greeted automatically.</div>
   </div>
 
   <form id="assistantForm" class="assistant-composer">
