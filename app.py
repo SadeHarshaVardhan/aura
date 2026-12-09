@@ -37,6 +37,7 @@ settings_db = JsonSettings(
 
 USER_TYPE_LABELS = {"student": "Student", "adult": "Adult", "elderly": "Elderly"}
 PAGE_ENDPOINT = {"student": "students_page", "adult": "adults_page", "elderly": "elderly_page"}
+WEEKDAY_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
 
 # ---------- helpers ----------
@@ -93,6 +94,52 @@ def task_datetime(task):
         return None
 
 
+def is_recurring(task):
+    return bool(task.get("repeat_days"))
+
+
+def recurring_due_today(task):
+    return now().weekday() in (task.get("repeat_days") or [])
+
+
+def recurring_done_today(task):
+    return today_str() in (task.get("completed_dates") or [])
+
+
+def task_is_pending_now(task):
+    """True if this task still needs doing right now - for a recurring
+    reminder that's "due today and not done today", for a one-off task
+    that's simply "not completed"."""
+    if is_recurring(task):
+        return recurring_due_today(task) and not recurring_done_today(task)
+    return not task.get("completed")
+
+
+def repeat_label(task):
+    days = sorted(task.get("repeat_days") or [])
+    if not days:
+        return ""
+    if days == list(range(7)):
+        return "Daily"
+    return ", ".join(WEEKDAY_LABELS[d] for d in days)
+
+
+def task_when_label(task):
+    if is_recurring(task):
+        return "{} at {}".format(repeat_label(task), task.get("time") or "no time set")
+    when = " ".join(part for part in (task.get("date"), task.get("time")) if part)
+    return when or "no date/time set"
+
+
+def attach_recurring_flags(task):
+    t = dict(task)
+    t["is_recurring"] = is_recurring(t)
+    t["due_today"] = recurring_due_today(t)
+    t["done_today"] = recurring_done_today(t)
+    t["repeat_label"] = repeat_label(t)
+    return t
+
+
 def all_users_grouped():
     return {
         "student": db["student"].all(),
@@ -102,7 +149,7 @@ def all_users_grouped():
 
 
 def attach_user_name(task):
-    t = dict(task)
+    t = attach_recurring_flags(task)
     t["user_name"] = user_display_name(t.get("user_type"), t.get("user_id"))
     return t
 
@@ -139,18 +186,24 @@ def inject_globals():
 
 def get_today_and_upcoming(upcoming_limit=5):
     """(todays_tasks, upcoming_reminders) - shared by the dashboard and
-    Aura's "what's on my schedule" chat query."""
+    Aura's "what's on my schedule" chat query. todays_tasks mixes one-off
+    tasks dated today with recurring reminders due today, like a phone
+    clock's "today" alarm list."""
     all_tasks = tasks_db.all()
     today = today_str()
     todays_tasks = sorted(
-        [attach_user_name(t) for t in all_tasks if t.get("date") == today and not t.get("completed")],
+        [
+            attach_user_name(t) for t in all_tasks
+            if (not is_recurring(t) and t.get("date") == today and not t.get("completed"))
+            or (is_recurring(t) and task_is_pending_now(t))
+        ],
         key=lambda t: t.get("time", ""),
     )
 
     current = now()
     upcoming = []
     for t in all_tasks:
-        if t.get("completed"):
+        if is_recurring(t) or t.get("completed"):
             continue
         dt = task_datetime(t)
         if dt and dt >= current:
@@ -303,14 +356,19 @@ def profile(user_type, user_id):
         return redirect(url_for("dashboard"))
 
     user_tasks = [t for t in tasks_db.all() if t.get("user_id") == user_id and t.get("user_type") == user_type]
+    one_off = [t for t in user_tasks if not is_recurring(t)]
     pending = sorted(
-        [t for t in user_tasks if not t.get("completed")],
+        [t for t in one_off if not t.get("completed")],
         key=lambda t: (t.get("date", ""), t.get("time", "")),
     )
     completed = sorted(
-        [t for t in user_tasks if t.get("completed")],
+        [t for t in one_off if t.get("completed")],
         key=lambda t: (t.get("date", ""), t.get("time", "")),
         reverse=True,
+    )
+    daily_reminders = sorted(
+        [attach_recurring_flags(t) for t in user_tasks if is_recurring(t)],
+        key=lambda t: t.get("time", ""),
     )
 
     current = now()
@@ -331,6 +389,7 @@ def profile(user_type, user_id):
         back_url=url_for(PAGE_ENDPOINT[user_type]),
         pending_tasks=pending,
         completed_tasks=completed,
+        daily_reminders=daily_reminders,
         reminders=reminders,
         activity=user.get("activity", []),
     )
@@ -341,48 +400,79 @@ def profile(user_type, user_id):
 @app.route("/tasks")
 def tasks_page():
     all_tasks = tasks_db.all()
+    one_off = [t for t in all_tasks if not is_recurring(t)]
     pending = sorted(
-        [attach_user_name(t) for t in all_tasks if not t.get("completed")],
+        [attach_user_name(t) for t in one_off if not t.get("completed")],
         key=lambda t: (t.get("date", ""), t.get("time", "")),
     )
     completed = sorted(
-        [attach_user_name(t) for t in all_tasks if t.get("completed")],
+        [attach_user_name(t) for t in one_off if t.get("completed")],
         key=lambda t: (t.get("date", ""), t.get("time", "")),
         reverse=True,
+    )
+    daily_reminders = sorted(
+        [attach_user_name(t) for t in all_tasks if is_recurring(t)],
+        key=lambda t: t.get("time", ""),
     )
     return render_template(
         "tasks.html",
         active_page="tasks",
         pending_tasks=pending,
         completed_tasks=completed,
+        daily_reminders=daily_reminders,
+        weekday_labels=WEEKDAY_LABELS,
         users=all_users_grouped(),
     )
 
 
+def extract_repeat_days(data):
+    """repeat_days comes from checkboxes - request.form (has .getlist) for
+    the manual form, or a plain list in the chat-confirm JSON payload."""
+    if hasattr(data, "getlist"):
+        raw = data.getlist("repeat_days")
+    else:
+        raw = data.get("repeat_days") or []
+    days = set()
+    for value in raw:
+        try:
+            day = int(value)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= day <= 6:
+            days.add(day)
+    return sorted(days)
+
+
 def create_task(data):
     """Shared by the manual Add Task modal and the AI chat confirm step.
-    `data` just needs a `.get(key)` method (works for request.form or a dict)."""
+    `data` just needs a `.get(key)` method (works for request.form or a dict).
+    A task is either one-off (needs date+time) or a recurring reminder
+    (repeat_days + time, no date needed) - like a phone clock alarm."""
     title = (data.get("title") or "").strip()
     description = (data.get("description") or "").strip()
     user_choice = data.get("user_choice") or ""
     user_type, _, user_id = user_choice.partition(":")
     date = (data.get("date") or "").strip()
     time_ = (data.get("time") or "").strip()
+    repeat_days = extract_repeat_days(data)
 
     errors = []
     if not title:
         errors.append("Task title is required.")
     if not find_user(user_type, user_id):
         errors.append("A valid associated user is required.")
-    if not date:
-        errors.append("Date is required.")
     if not time_:
         errors.append("Time is required.")
-    if date and time_:
-        try:
-            datetime.strptime("{} {}".format(date, time_), "%Y-%m-%d %H:%M")
-        except ValueError:
-            errors.append("Invalid date or time.")
+    if repeat_days:
+        date = ""
+    else:
+        if not date:
+            errors.append("Date is required.")
+        if date and time_:
+            try:
+                datetime.strptime("{} {}".format(date, time_), "%Y-%m-%d %H:%M")
+            except ValueError:
+                errors.append("Invalid date or time.")
 
     if errors:
         return None, errors
@@ -395,6 +485,8 @@ def create_task(data):
         "date": date,
         "time": time_,
         "completed": False,
+        "repeat_days": repeat_days,
+        "completed_dates": [],
     })
     log_activity(user_type, user_id, "Task added: {}".format(title))
     return task, []
@@ -419,8 +511,20 @@ def toggle_task(task_id):
         flash("Task not found.", "error")
         return redirect(url_for("tasks_page"))
 
-    new_status = not task.get("completed", False)
-    tasks_db.update(task_id, {"completed": new_status})
+    if is_recurring(task):
+        dates = list(task.get("completed_dates") or [])
+        today = today_str()
+        if today in dates:
+            dates.remove(today)
+            new_status = False
+        else:
+            dates.append(today)
+            new_status = True
+        tasks_db.update(task_id, {"completed_dates": dates})
+    else:
+        new_status = not task.get("completed", False)
+        tasks_db.update(task_id, {"completed": new_status})
+
     if new_status:
         log_activity(task.get("user_type"), task.get("user_id"), "Task completed: {}".format(task.get("title")))
         flash("Task '{}' marked completed.".format(task["title"]), "success")
@@ -489,7 +593,7 @@ def format_person_schedule(mention):
     pending = [
         t for t in tasks_db.all()
         if t.get("user_type") == mention["type"] and t.get("user_id") == mention["id"]
-        and not t.get("completed")
+        and task_is_pending_now(t)
     ]
     if not pending:
         return "{} has no upcoming tasks or reminders scheduled.".format(user["name"])
@@ -497,8 +601,7 @@ def format_person_schedule(mention):
     pending.sort(key=lambda t: (t.get("date") or "9999-99-99", t.get("time") or "99:99"))
     lines = ["{}'s upcoming tasks:".format(user["name"])]
     for t in pending:
-        when = " ".join(part for part in (t.get("date"), t.get("time")) if part)
-        lines.append("- {} ({})".format(t.get("title") or "Untitled", when or "no date/time set"))
+        lines.append("- {} ({})".format(t.get("title") or "Untitled", task_when_label(t)))
     return "\n".join(lines)
 
 
@@ -507,6 +610,8 @@ QUERY_PHRASES = (
     "today's schedule", "todays schedule", "what's on my schedule", "whats on my schedule",
     "what do i have today", "what's on today", "whats on today", "my to-do", "my todo",
     "pending tasks", "anything scheduled", "what's scheduled", "whats scheduled",
+    "my previous task", "my previous tasks", "my upcoming task", "my upcoming tasks",
+    "my pending task", "my pending tasks",
 )
 
 
@@ -537,12 +642,23 @@ def format_today_schedule():
         lines.append("")
         lines.append("Upcoming reminders:")
         for t in upcoming_reminders:
-            when = " ".join(part for part in (t.get("date"), t.get("time")) if part)
             lines.append("- {} ({}) - {}".format(
-                t.get("title") or "Untitled", when or "no date/time set", t.get("user_name"),
+                t.get("title") or "Untitled", task_when_label(t), t.get("user_name"),
             ))
 
     return "\n".join(lines)
+
+
+def resolve_active_person(active_user):
+    """`active_user` is a "type:id" string the frontend sends when a face
+    has been recognized on the Aura camera widget - lets "my tasks" /
+    "schedule my task" resolve to that person without an explicit
+    @mention. Returns a {"type", "id", "name"} dict, or None."""
+    user_type, _, user_id = (active_user or "").partition(":")
+    user = find_user(user_type, user_id)
+    if not user:
+        return None
+    return {"type": user_type, "id": user_id, "name": user["name"]}
 
 
 @app.route("/chat", methods=["POST"])
@@ -550,6 +666,7 @@ def chat():
     payload = request.get_json(silent=True) or {}
     message = (payload.get("message") or "").strip()
     history = payload.get("history") or []
+    active_person = resolve_active_person(payload.get("active_user"))
 
     if not message:
         return jsonify({"type": "message", "reply": "Say something and I'll take a look."})
@@ -560,6 +677,8 @@ def chat():
         return jsonify({"type": "message", "reply": reply})
 
     if is_schedule_query(message):
+        if active_person:
+            return jsonify({"type": "message", "reply": format_person_schedule(active_person)})
         return jsonify({"type": "message", "reply": format_today_schedule()})
 
     try:
@@ -570,6 +689,8 @@ def chat():
                 best_guess = ""
                 if len(matches) == 1:
                     best_guess = "{}:{}".format(matches[0]["type"], matches[0]["id"])
+                elif not matches and active_person:
+                    best_guess = "{}:{}".format(active_person["type"], active_person["id"])
                 return jsonify({
                     "type": "confirm",
                     "reply": "Here's what I'll schedule - check the details and confirm:",
@@ -587,7 +708,7 @@ def chat():
     except Exception:
         return jsonify({
             "type": "message",
-            "reply": "Sorry, I couldn't reach the AI service. Check your GROQ_API_KEY and network connection.",
+            "reply": "Sorry, I couldn't reach the AI service. Check your AI_PROVIDER API key and network connection.",
         })
 
 
@@ -777,6 +898,8 @@ def vision_recognize_status():
         "event": {
             "event_id": _recognize_event_id,
             "name": face["name"],
+            "user_type": face.get("user_type") or None,
+            "user_id": face.get("user_id") or None,
             "greeting": "Hey, hi {}!".format(face["name"]),
             "schedule_text": schedule_text,
         },

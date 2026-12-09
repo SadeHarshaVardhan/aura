@@ -8,6 +8,41 @@
   </button>
 </div>
 
+<div class="card-panel mb-3">
+  <h2 class="panel-title"><i class="bi bi-alarm"></i> Daily Reminders</h2>
+  <p class="text-muted small">Repeats every chosen day, like a phone alarm - take medicine, do homework, anything recurring. Checking it off only marks today done; it resets automatically on the next scheduled day.</p>
+  {% if daily_reminders %}
+    <ul class="list-plain task-list">
+      {% for t in daily_reminders %}
+      <li>
+        <div>
+          <div class="fw-semibold">
+            {{ t.title }}
+            {% if t.due_today %}<span class="badge-due-today">Today</span>{% endif %}
+          </div>
+          <div class="text-muted small">
+            {{ t.repeat_label }} &middot; {{ t.time }} &middot; {{ t.user_name }}
+          </div>
+          {% if t.description %}<div class="small">{{ t.description }}</div>{% endif %}
+        </div>
+        <div class="task-actions">
+          <form method="POST" action="{{ url_for('toggle_task', task_id=t.id) }}" class="d-inline">
+            <button type="submit" class="btn btn-sm {{ 'btn-accent' if t.done_today else 'btn-outline-light' }}" title="{{ 'Undo today' if t.done_today else 'Mark done for today' }}">
+              <i class="bi {{ 'bi-check-circle-fill' if t.done_today else 'bi-check-lg' }}"></i>
+            </button>
+          </form>
+          <form method="POST" action="{{ url_for('delete_task', task_id=t.id) }}" class="d-inline confirm-form" data-confirm-message="Delete reminder '{{ t.title }}'?">
+            <button type="submit" class="btn btn-sm btn-outline-danger" title="Delete"><i class="bi bi-trash"></i></button>
+          </form>
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p class="empty-state">No daily reminders set up yet.</p>
+  {% endif %}
+</div>
+
 <div class="row g-3">
   <div class="col-md-6">
     <div class="card-panel">
@@ -111,14 +146,41 @@
               {% endif %}
             </select>
           </div>
-          <div class="row">
+          <div class="mb-3">
+            <label class="form-label d-block">When</label>
+            <div class="btn-group" role="group" aria-label="Repeat type">
+              <input type="radio" class="btn-check" name="repeat_type" id="repeatOnce" value="once" checked>
+              <label class="btn btn-outline-light btn-sm" for="repeatOnce">One time</label>
+              <input type="radio" class="btn-check" name="repeat_type" id="repeatDaily" value="repeat">
+              <label class="btn btn-outline-light btn-sm" for="repeatDaily">Daily reminder</label>
+            </div>
+          </div>
+          <div class="row" id="onceFields">
             <div class="col-6 mb-3">
               <label class="form-label">Date</label>
-              <input type="date" name="date" class="form-control" required>
+              <input type="date" name="date" id="taskDateInput" class="form-control" required>
             </div>
             <div class="col-6 mb-3">
               <label class="form-label">Time</label>
-              <input type="time" name="time" class="form-control" required>
+              <input type="time" name="time" id="taskTimeOnce" class="form-control" required>
+            </div>
+          </div>
+          <div id="repeatFields" class="d-none">
+            <div class="mb-3">
+              <label class="form-label">Repeat on</label>
+              <div class="weekday-picker">
+                {% for label in weekday_labels %}
+                <label class="weekday-check">
+                  <input type="checkbox" name="repeat_days" value="{{ loop.index0 }}">
+                  <span>{{ label }}</span>
+                </label>
+                {% endfor %}
+              </div>
+              <button type="button" id="repeatEveryDayBtn" class="btn btn-link btn-sm p-0 mt-1">Every day</button>
+            </div>
+            <div class="mb-3">
+              <label class="form-label">Time</label>
+              <input type="time" name="time" id="taskTimeRepeat" class="form-control">
             </div>
           </div>
         </div>
@@ -130,4 +192,7 @@
     </div>
   </div>
 </div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/tasks.js') }}"></script>
 {% endblock %}

@@ -7,7 +7,10 @@
       <h1 class="page-heading mb-0"><i class="bi bi-stars"></i> Aura</h1>
       <p class="text-muted mb-0 small">Ask anything, say "remind me to..." to schedule, or type @ to pull up someone's tasks.</p>
     </div>
-    <div class="d-flex gap-2">
+    <div class="d-flex gap-2 align-items-center">
+      <select id="chatThreadSwitcher" class="form-select form-select-sm" title="Switch to a past chat thread" style="max-width: 170px;">
+        <option value="general">General chat</option>
+      </select>
       <button id="camToggle" class="btn-speaker" type="button" aria-label="Toggle camera panel" title="Face recognition / registration">
         <i class="bi bi-camera-video"></i>
       </button>
@@ -15,6 +18,12 @@
         <i class="bi bi-volume-up-fill"></i>
       </button>
     </div>
+  </div>
+
+  <div id="activePersonChip" class="active-person-chip d-none">
+    <i class="bi bi-person-check-fill"></i>
+    <span>Chatting as <strong id="activePersonName"></strong></span>
+    <button type="button" id="activePersonClear" aria-label="Clear active person">&times;</button>
   </div>
 
   <div id="camWidget" class="cam-widget d-none">
@@ -26,6 +35,7 @@
     <div class="vision-stream-wrap">
       <img id="camStream" class="vision-stream d-none" alt="Camera preview">
       <div id="camPlaceholder" class="vision-placeholder">Camera off</div>
+      <div id="camLoading" class="vision-loading-overlay"><div class="vision-loading-spinner"></div><span>Opening camera...</span></div>
     </div>
     <div id="camRegisterFields" class="mb-2 d-none">
       <input type="text" id="camRegisterName" class="form-control form-control-sm" placeholder="Name">

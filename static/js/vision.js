@@ -1,11 +1,13 @@
 document.addEventListener("DOMContentLoaded", function () {
   const simStream = document.getElementById("simulationStream");
   const simPlaceholder = document.getElementById("simulationPlaceholder");
+  const simLoading = document.getElementById("simulationLoading");
   const simToggle = document.getElementById("simulationToggle");
   const simError = document.getElementById("simulationError");
 
   const regStream = document.getElementById("registerStream");
   const regPlaceholder = document.getElementById("registerPlaceholder");
+  const regLoading = document.getElementById("registerLoading");
   const regStartBtn = document.getElementById("registerStartBtn");
   const regCaptureBtn = document.getElementById("registerCaptureBtn");
   const regStopBtn = document.getElementById("registerStopBtn");
@@ -15,6 +17,7 @@ document.addEventListener("DOMContentLoaded", function () {
 
   const recStream = document.getElementById("recognizeStream");
   const recPlaceholder = document.getElementById("recognizePlaceholder");
+  const recLoading = document.getElementById("recognizeLoading");
   const recToggle = document.getElementById("recognizeToggle");
   const recError = document.getElementById("recognizeError");
   const recGreeting = document.getElementById("recognizeGreeting");
@@ -36,11 +39,44 @@ document.addEventListener("DOMContentLoaded", function () {
     return url + "?t=" + Date.now();
   }
 
+  // ---------- buffering/loading overlay while the camera opens ----------
+  // Covers both the cv2.VideoCapture open lag (the POST /start round trip)
+  // and the time until the first MJPEG frame actually paints, so the
+  // stream never looks frozen or blank mid-open. A safety timeout keeps
+  // it from getting stuck showing "Opening camera..." forever if the
+  // first-frame "load" event never fires in a given browser.
+  const LOADING_TIMEOUT_MS = 8000;
+  const loadingTimers = new WeakMap();
+
+  function showLoading(overlayEl) {
+    if (!overlayEl) return;
+    overlayEl.classList.add("show");
+  }
+
+  function hideLoading(overlayEl) {
+    if (!overlayEl) return;
+    overlayEl.classList.remove("show");
+    const timer = loadingTimers.get(overlayEl);
+    if (timer) {
+      clearTimeout(timer);
+      loadingTimers.delete(overlayEl);
+    }
+  }
+
+  function armLoadingUntilFirstFrame(imgEl, overlayEl) {
+    showLoading(overlayEl);
+    const timer = setTimeout(function () { hideLoading(overlayEl); }, LOADING_TIMEOUT_MS);
+    loadingTimers.set(overlayEl, timer);
+    imgEl.onload = function () { hideLoading(overlayEl); };
+    imgEl.onerror = function () { hideLoading(overlayEl); };
+  }
+
   function resetSimulationUI() {
     simStream.src = "";
     simStream.classList.add("d-none");
     simPlaceholder.classList.remove("d-none");
     simToggle.textContent = "Start Simulation";
+    hideLoading(simLoading);
   }
 
   function resetRegisterUI() {
@@ -50,6 +86,7 @@ document.addEventListener("DOMContentLoaded", function () {
     regStartBtn.disabled = false;
     regCaptureBtn.disabled = true;
     regStopBtn.disabled = true;
+    hideLoading(regLoading);
   }
 
   function stopRecognizePolling() {
@@ -66,6 +103,7 @@ document.addEventListener("DOMContentLoaded", function () {
     recToggle.textContent = "Start Recognition";
     recGreeting.classList.add("d-none");
     stopRecognizePolling();
+    hideLoading(recLoading);
   }
 
   function showRecognizeEvent(event) {
@@ -87,17 +125,19 @@ document.addEventListener("DOMContentLoaded", function () {
 
   function activateSimulationUI() {
     activeFeature = "simulation";
-    simStream.src = bust("/vision/simulation/stream");
-    simStream.classList.remove("d-none");
     simPlaceholder.classList.add("d-none");
+    simStream.classList.remove("d-none");
+    armLoadingUntilFirstFrame(simStream, simLoading);
+    simStream.src = bust("/vision/simulation/stream");
     simToggle.textContent = "Stop Simulation";
   }
 
   function activateRegisterUI() {
     activeFeature = "register";
-    regStream.src = bust("/vision/faces/stream");
-    regStream.classList.remove("d-none");
     regPlaceholder.classList.add("d-none");
+    regStream.classList.remove("d-none");
+    armLoadingUntilFirstFrame(regStream, regLoading);
+    regStream.src = bust("/vision/faces/stream");
     regStartBtn.disabled = true;
     regCaptureBtn.disabled = false;
     regStopBtn.disabled = false;
@@ -116,9 +156,10 @@ document.addEventListener("DOMContentLoaded", function () {
 
   function activateRecognizeUI() {
     activeFeature = "recognize";
-    recStream.src = bust("/vision/recognize/stream");
-    recStream.classList.remove("d-none");
     recPlaceholder.classList.add("d-none");
+    recStream.classList.remove("d-none");
+    armLoadingUntilFirstFrame(recStream, recLoading);
+    recStream.src = bust("/vision/recognize/stream");
     recToggle.textContent = "Stop Recognition";
     recGreeting.classList.add("d-none");
     recognizePollTimer = setInterval(pollRecognizeStatus, 1500);

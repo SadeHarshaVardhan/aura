@@ -9,9 +9,14 @@ document.addEventListener("DOMContentLoaded", function () {
 
   if (!messages || !form) return;
 
-  const history = [];
   let allUsers = [];
   let speechEnabled = true;
+  let activePerson = null; // { type, id, name } - set when a face is recognized
+
+  const activePersonChip = document.getElementById("activePersonChip");
+  const activePersonName = document.getElementById("activePersonName");
+  const activePersonClear = document.getElementById("activePersonClear");
+  const chatThreadSwitcher = document.getElementById("chatThreadSwitcher");
 
   const bubbleClasses = {
     user: "user",
@@ -48,6 +53,147 @@ document.addEventListener("DOMContentLoaded", function () {
       });
     });
   })();
+
+  // ---------- per-person chat threads ----------
+  // Each recognized person gets their own persisted conversation ("general"
+  // for no one recognized yet) so a tab switch, reload, or the camera
+  // spotting a different face never loses or mixes up history. Stored in
+  // localStorage, so it survives regardless of the Flask server's lifetime
+  // - it's purely a browser-side log, not tied to a server session.
+
+  const THREADS_STORAGE_KEY = "aura_chat_threads";
+  const ACTIVE_THREAD_STORAGE_KEY = "aura_chat_active_thread";
+
+  function loadThreads() {
+    try {
+      return JSON.parse(localStorage.getItem(THREADS_STORAGE_KEY)) || {};
+    } catch (e) {
+      return {};
+    }
+  }
+
+  function saveThreads() {
+    try {
+      localStorage.setItem(THREADS_STORAGE_KEY, JSON.stringify(threads));
+    } catch (e) {}
+  }
+
+  const threads = loadThreads();
+  let activeThreadKey = localStorage.getItem(ACTIVE_THREAD_STORAGE_KEY) || "general";
+  if (!threads[activeThreadKey]) threads[activeThreadKey] = [];
+  let history = threads[activeThreadKey];
+
+  function pushHistory(entry) {
+    history.push(entry);
+    saveThreads();
+  }
+
+  function threadLabel(key) {
+    if (key === "general") return "General chat";
+    const match = allUsers.filter(function (u) { return (u.type + ":" + u.id) === key; })[0];
+    return match ? match.name : "Unknown person";
+  }
+
+  function resolvePersonFromKey(key) {
+    const parts = key.split(":");
+    if (parts.length !== 2) return null;
+    const match = allUsers.filter(function (u) { return u.type === parts[0] && u.id === parts[1]; })[0];
+    return match ? { type: parts[0], id: parts[1], name: match.name } : null;
+  }
+
+  function renderThread(key) {
+    messages.innerHTML = "";
+    const welcome = document.createElement("div");
+    welcome.className = "chat-bubble assistant";
+    welcome.textContent = key === "general"
+      ? "Hi, I'm Aura. Ask me anything, ask me to schedule a reminder, or type @ followed by a name to see that person's upcoming tasks. You can also open the camera above to register a face or get greeted automatically."
+      : "Hi " + threadLabel(key) + ", picking up right where we left off.";
+    messages.appendChild(welcome);
+    threads[key].forEach(function (turn) {
+      addBubble(turn.role === "assistant" ? "assistant" : "user", turn.content);
+    });
+    messages.scrollTop = messages.scrollHeight;
+  }
+
+  function updateThreadSwitcherOptions() {
+    if (!chatThreadSwitcher) return;
+    const otherKeys = Object.keys(threads).filter(function (k) { return k !== "general"; }).sort();
+    chatThreadSwitcher.innerHTML = "";
+    const generalOpt = document.createElement("option");
+    generalOpt.value = "general";
+    generalOpt.textContent = "General chat";
+    chatThreadSwitcher.appendChild(generalOpt);
+    otherKeys.forEach(function (key) {
+      const opt = document.createElement("option");
+      opt.value = key;
+      opt.textContent = threadLabel(key);
+      chatThreadSwitcher.appendChild(opt);
+    });
+    chatThreadSwitcher.value = activeThreadKey;
+  }
+
+  function switchThread(key, opts) {
+    opts = opts || {};
+    if (!threads[key]) threads[key] = [];
+    const isChange = key !== activeThreadKey;
+    activeThreadKey = key;
+    history = threads[key];
+    try {
+      localStorage.setItem(ACTIVE_THREAD_STORAGE_KEY, activeThreadKey);
+    } catch (e) {}
+    renderThread(key);
+    if (isChange && opts.divider) {
+      addBubble("activity", "Switched to " + threadLabel(key) + "'s chat.");
+    }
+    updateThreadSwitcherOptions();
+  }
+
+  function activateForKey(key, opts) {
+    const person = key === "general" ? null : resolvePersonFromKey(key);
+    activePerson = person;
+    if (activePersonChip) {
+      if (person) {
+        activePersonName.textContent = person.name;
+        activePersonChip.classList.remove("d-none");
+      } else {
+        activePersonChip.classList.add("d-none");
+      }
+    }
+    switchThread(key, opts);
+  }
+
+  function setActivePerson(person) {
+    activateForKey(person.type + ":" + person.id, { divider: true });
+  }
+
+  function clearActivePerson() {
+    activateForKey("general", { divider: true });
+  }
+
+  if (activePersonClear) {
+    activePersonClear.addEventListener("click", clearActivePerson);
+  }
+
+  if (chatThreadSwitcher) {
+    chatThreadSwitcher.addEventListener("change", function () {
+      activateForKey(chatThreadSwitcher.value, { divider: false });
+    });
+  }
+
+  // Restore whichever thread (and recognized person) was active before the
+  // tab was switched away from or reloaded.
+  if (activeThreadKey !== "general") {
+    const resumedPerson = resolvePersonFromKey(activeThreadKey);
+    if (resumedPerson) {
+      activePerson = resumedPerson;
+      if (activePersonChip) {
+        activePersonName.textContent = resumedPerson.name;
+        activePersonChip.classList.remove("d-none");
+      }
+    }
+  }
+  renderThread(activeThreadKey);
+  updateThreadSwitcherOptions();
 
   // ---------- text-to-speech (Aura talks back) ----------
 
@@ -207,19 +353,23 @@ document.addEventListener("DOMContentLoaded", function () {
 
     hideMentionDropdown();
     addBubble("user", message);
-    history.push({ role: "user", content: message });
+    pushHistory({ role: "user", content: message });
     input.value = "";
 
     fetch("/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message: message, history: history }),
+      body: JSON.stringify({
+        message: message,
+        history: history,
+        active_user: activePerson ? activePerson.type + ":" + activePerson.id : "",
+      }),
     })
       .then(function (res) { return res.json(); })
       .then(function (data) {
         addBubble("assistant", data.reply);
         speak(data.reply);
-        history.push({ role: "assistant", content: data.reply });
+        pushHistory({ role: "assistant", content: data.reply });
         if (data.type === "confirm" && data.task) {
           addConfirmCard(data.task);
         }
@@ -357,6 +507,7 @@ document.addEventListener("DOMContentLoaded", function () {
   const camWidget = document.getElementById("camWidget");
   const camStream = document.getElementById("camStream");
   const camPlaceholder = document.getElementById("camPlaceholder");
+  const camLoading = document.getElementById("camLoading");
   const camModeButtons = camWidget ? camWidget.querySelectorAll("[data-cam-mode]") : [];
   const camRegisterFields = document.getElementById("camRegisterFields");
   const camRegisterName = document.getElementById("camRegisterName");
@@ -373,6 +524,28 @@ document.addEventListener("DOMContentLoaded", function () {
 
     function bust(url) {
       return url + "?t=" + Date.now();
+    }
+
+    // Buffering overlay while the camera opens - see vision.js for why
+    // this covers both the /start round trip and the first-frame paint.
+    const CAM_LOADING_TIMEOUT_MS = 8000;
+    let camLoadingTimer = null;
+
+    function hideCamLoading() {
+      if (!camLoading) return;
+      camLoading.classList.remove("show");
+      if (camLoadingTimer) {
+        clearTimeout(camLoadingTimer);
+        camLoadingTimer = null;
+      }
+    }
+
+    function armCamLoading() {
+      if (!camLoading) return;
+      camLoading.classList.add("show");
+      camLoadingTimer = setTimeout(hideCamLoading, CAM_LOADING_TIMEOUT_MS);
+      camStream.onload = hideCamLoading;
+      camStream.onerror = hideCamLoading;
     }
 
     function setCamMode(mode) {
@@ -410,6 +583,7 @@ document.addEventListener("DOMContentLoaded", function () {
       camActive = false;
       stopCamPolling();
       updateCamStatusBadge();
+      hideCamLoading();
     }
 
     function pollCamRecognize() {
@@ -418,8 +592,14 @@ document.addEventListener("DOMContentLoaded", function () {
         .then(function (data) {
           if (!data.active || !data.event) return;
           const text = data.event.greeting + (data.event.schedule_text ? "\n\n" + data.event.schedule_text : "");
+          // Switch chat threads BEFORE adding the greeting bubble, so the
+          // greeting lands in the newly-recognized person's own thread
+          // instead of whichever thread was active a moment ago.
+          if (data.event.user_type && data.event.user_id) {
+            setActivePerson({ type: data.event.user_type, id: data.event.user_id, name: data.event.name });
+          }
           addBubble("assistant", text);
-          history.push({ role: "assistant", content: text });
+          pushHistory({ role: "assistant", content: text });
           speak(data.event.greeting);
         })
         .catch(function () {});
@@ -429,9 +609,10 @@ document.addEventListener("DOMContentLoaded", function () {
       camActive = true;
       setCamMode(mode);
       const streamUrl = mode === "register" ? "/vision/faces/stream" : "/vision/recognize/stream";
-      camStream.src = bust(streamUrl);
-      camStream.classList.remove("d-none");
       camPlaceholder.classList.add("d-none");
+      camStream.classList.remove("d-none");
+      armCamLoading();
+      camStream.src = bust(streamUrl);
       camStartBtn.classList.add("d-none");
       camStopBtn.classList.remove("d-none");
       camModeButtons.forEach(function (btn) { btn.disabled = true; });
@@ -447,9 +628,14 @@ document.addEventListener("DOMContentLoaded", function () {
     fetch("/vision/status")
       .then(function (res) { return res.json(); })
       .then(function (data) {
-        if (data.mode === "face_watch") activateCamUI("recognize");
-        else if (data.mode === "face_register") activateCamUI("register");
-        else if (data.mode === "simulation") {
+        if (data.mode === "face_watch") {
+          camWidget.classList.remove("d-none");
+          activateCamUI("recognize");
+        } else if (data.mode === "face_register") {
+          camWidget.classList.remove("d-none");
+          activateCamUI("register");
+        } else if (data.mode === "simulation") {
+          camWidget.classList.remove("d-none");
           if (camStatusBadge) camStatusBadge.textContent = "Camera busy (Simulation running on Vision page)";
           camStartBtn.disabled = true;
         }

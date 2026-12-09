@@ -11,10 +11,17 @@ external database required.
 
 - **Profiles & tasks** — Student, Adult, and Elderly profiles with tasks,
   reminders, and a per-profile activity log.
+- **Daily reminders** (`/tasks`) — one-off tasks still take a date + time,
+  but a reminder can also **repeat** on chosen weekdays (or every day), like
+  a phone clock alarm — "take medicine every day", "homework on school
+  days". Checking one off only marks *today's* occurrence done; it resets
+  itself automatically on the next scheduled day. Shows up on the dashboard,
+  the profile page, and Aura's schedule lookups alongside one-off tasks.
 - **Aura, the AI assistant** (`/assistant`) — a full-page chat, not a popup:
-  - Plain conversation and scheduling via [Groq](https://console.groq.com/)
-    (free API key required — a confirmation card lets you review/edit any
-    task before it's saved, so nothing is scheduled without your approval).
+  - Plain conversation and scheduling via **Groq or Google Gemini** —
+    switchable with the `AI_PROVIDER` setting in `.env` (see Setup below), no
+    code changes needed. A confirmation card lets you review/edit any task
+    before it's saved, so nothing is scheduled without your approval.
   - **`@name` tagging** — type `@` followed by a profile's name (autocomplete
     included) to instantly pull up that person's upcoming tasks. This is a
     direct JSON lookup, not an AI call, so it's instant and can't hallucinate
@@ -31,7 +38,15 @@ external database required.
   - **Compact camera widget** — a small camera icon opens an inline panel to
     register a face or turn on recognition right from the chat; a recognized
     face is greeted by name and its pending tasks are read out as a normal
-    Aura message.
+    Aura message. A short "Opening camera..." animation covers the startup
+    lag instead of a frozen/blank preview.
+  - **Persistent, per-person chat threads** — the conversation is saved in
+    the browser (`localStorage`), so switching tabs or reloading never loses
+    it. When the camera recognizes a different registered person mid-chat,
+    Aura automatically swaps to *that person's own* chat thread (with a
+    "Switched to ..." divider); the thread switcher dropdown next to the
+    camera button lets you jump back to anyone's past conversation, or the
+    general chat, manually.
 - **Vision page** (`/vision`) — big-screen camera features, one shared
   webcam, only one mode active at a time:
   - **Simulation** — `sim3u.py`'s YOLOv8 obstacle-distance overlay, streamed
@@ -42,6 +57,8 @@ external database required.
     seen, showing their pending tasks in a big greeting card.
   - **Fullscreen toggle** — expand any of the three streams to the whole
     screen and back with one button.
+  - Every stream shows a brief loading/buffering animation while the camera
+    opens, instead of a blank or frozen frame.
   - Face identity uses OpenCV's classical **LBPH** recognizer (trained from
     the captured samples) with a Haar-cascade detector — lightweight and
     fully offline, not a deep-learning model. `CONFIDENCE_THRESHOLD` in
@@ -50,16 +67,32 @@ external database required.
 
 ## Setup (Windows)
 
-1. Open a terminal in the `aura` project folder.
-2. Create the virtual environment (inside the project folder):
+To get the project running on a new laptop, open a terminal (PowerShell or
+Command Prompt), `cd` into wherever you want the project to live, and clone
++ install in one go:
+
+```
+git clone https://github.com/SadeHarshaVardhan/aura.git
+cd aura
+python -m venv venv
+venv\Scripts\activate
+pip install -r requirements.txt
+copy .env.example .env
+python app.py
+```
+
+Then open http://127.0.0.1:5000 in your browser. Step by step:
+
+1. **Clone (or copy) the project folder**, then open a terminal inside it.
+2. **Create the virtual environment** (inside the project folder):
    ```
    python -m venv venv
    ```
-3. Activate it:
+3. **Activate it**:
    ```
    venv\Scripts\activate
    ```
-4. Install dependencies:
+4. **Install dependencies**:
    ```
    pip install -r requirements.txt
    ```
@@ -70,14 +103,24 @@ external database required.
    included in the repo, so no extra download is needed for Simulation.
    A webcam is required for the Vision page and the Aura chat page's
    camera widget - the rest of the app works fine without one.
-5. Copy `.env.example` to `.env` and add your own Groq API key:
+5. **Copy `.env.example` to `.env` and fill in your API key(s)**:
    ```
    copy .env.example .env
    ```
-   Get a free key at https://console.groq.com/keys. Without it, scheduling
-   and plain chat fall back to a friendly error message, but `@name`
-   lookups and the rest of the app still work.
-6. Run the app:
+   Open `.env` and set:
+   - `AI_PROVIDER` — `groq` (default) or `google`, whichever you have a key
+     for.
+   - `GROQ_API_KEY` — free key at https://console.groq.com/keys (needed when
+     `AI_PROVIDER=groq`).
+   - `GOOGLE_API_KEY` — free key at https://aistudio.google.com/apikey
+     (needed when `AI_PROVIDER=google`).
+
+   You only need the key for whichever provider you pick - the other one can
+   stay as the placeholder. Without a working key, scheduling and plain chat
+   fall back to a friendly error message, but `@name` lookups and the rest
+   of the app still work. Never commit your real keys - `.env` is already
+   gitignored for that reason; only put placeholder values in `.env.example`.
+6. **Run the app**:
    ```
    python app.py
    ```
@@ -100,7 +143,7 @@ aura/
 ├── yolov8n.pt               # YOLOv8n weights used by sim3u.py / simulation_service.py
 ├── services/
 │   ├── json_database.py     # tiny JSON-file storage layer
-│   ├── ai_service.py        # Groq-backed chat/scheduling
+│   ├── ai_service.py        # chat/scheduling, backed by Groq or Google Gemini (AI_PROVIDER)
 │   ├── voice_service.py     # local Whisper speech-to-text
 │   ├── camera_service.py    # shared webcam + mode manager (one camera, one mode at a time)
 │   ├── simulation_service.py# per-frame obstacle-distance overlay (reuses sim3u.py helpers)
@@ -113,8 +156,9 @@ aura/
     ├── css/style.css
     └── js/
         ├── main.js
-        ├── assistant.js     # chat, @mention autocomplete, mic, TTS, compact camera widget
-        └── vision.js        # Vision page: streaming, fullscreen toggle, recognize polling
+        ├── tasks.js          # Add Task modal: one-time vs. daily-repeat fields
+        ├── assistant.js      # chat (persisted per-person threads), @mention autocomplete, mic, TTS, compact camera widget
+        └── vision.js         # Vision page: streaming, loading overlay, fullscreen toggle, recognize polling
 ```
 
 ## Notes
@@ -124,9 +168,13 @@ aura/
   are gitignored since they hold real profile/task/face data.
 - Data persists across restarts — it's just plain JSON (and small images)
   on disk.
-- `GROQ_API_KEY` and any other secrets belong in `.env` only — never commit
-  that file (it's already gitignored). `.env.example` should only ever
-  contain placeholder values.
+- `GROQ_API_KEY`, `GOOGLE_API_KEY`, and any other secrets belong in `.env`
+  only — never commit that file (it's already gitignored). `.env.example`
+  should only ever contain placeholder values.
+- Aura's chat history is stored in the browser's `localStorage`, keyed per
+  recognized person (plus a general thread) - it survives page reloads and
+  tab switches regardless of the Flask server's own lifetime, but it's
+  local to that one browser/device, not shared or backed up server-side.
 - The camera is a single shared resource: starting Simulation, Register,
   or Recognize from either the Vision page or Aura's compact widget stops
   whatever else was running first, and opening the webcam can take a while

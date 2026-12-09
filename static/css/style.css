@@ -613,6 +613,142 @@ a {
   color: #fff;
 }
 
+/* Chip showing which recognized person Aura is currently chatting as */
+.active-person-chip {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: fit-content;
+  padding: 0.35rem 0.75rem;
+  margin-bottom: 0.75rem;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 0.85rem;
+}
+
+.active-person-chip i {
+  color: var(--accent);
+}
+
+.active-person-chip button {
+  background: none;
+  border: none;
+  color: var(--text-muted, var(--text-primary));
+  font-size: 1.1rem;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 0.1rem;
+}
+
+/* Daily recurring reminders (Tasks & Reminders page) */
+.weekday-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.weekday-check {
+  position: relative;
+  cursor: pointer;
+}
+
+.weekday-check input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.weekday-check span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.6rem;
+  height: 2.2rem;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.weekday-check input:checked + span {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.weekday-check input:disabled + span {
+  opacity: 0.4;
+}
+
+.badge-due-today {
+  display: inline-block;
+  margin-left: 0.4rem;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  background-color: rgba(122, 31, 43, 0.18);
+  border: 1px solid var(--accent);
+  color: var(--text-primary);
+  font-size: 0.7rem;
+  vertical-align: middle;
+}
+
+/* Camera buffering/loading overlay - covers the open-camera lag while a
+   stream is starting, instead of a blank or frozen placeholder.
+   (.vision-stream-wrap is already position:relative, above.) */
+.vision-loading-overlay {
+  position: absolute;
+  inset: 0;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+  background-color: rgba(0, 0, 0, 0.45);
+  color: #fff;
+  font-size: 0.85rem;
+  z-index: 4;
+}
+
+.vision-loading-overlay.show {
+  display: flex;
+}
+
+.vision-loading-spinner {
+  width: 2.2rem;
+  height: 2.2rem;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, 0.25);
+  border-top-color: #fff;
+  animation: vision-spin 0.8s linear infinite;
+}
+
+@keyframes vision-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* Per-person chat thread switcher (Aura assistant page) */
+.chat-thread-switcher {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 0.75rem;
+}
+
+.chat-thread-switcher select {
+  max-width: 220px;
+}
+
+.chat-divider {
+  align-self: center;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  text-align: center;
+  margin: 0.4rem 0;
+}
+
 /* Responsive */
 @media (max-width: 767.98px) {
   .sidebar {

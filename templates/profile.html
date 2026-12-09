@@ -43,6 +43,34 @@
 
   <div class="col-md-7">
     <div class="card-panel">
+      <h2 class="panel-title"><i class="bi bi-alarm"></i> Daily Reminders</h2>
+      {% if daily_reminders %}
+        <ul class="list-plain task-list">
+          {% for t in daily_reminders %}
+            <li>
+              <div>
+                <div class="fw-semibold">
+                  {{ t.title }}
+                  {% if t.due_today %}<span class="badge-due-today">Today</span>{% endif %}
+                </div>
+                <div class="text-muted small">{{ t.repeat_label }} &middot; {{ t.time }}</div>
+              </div>
+              <div class="task-actions">
+                <form method="POST" action="{{ url_for('toggle_task', task_id=t.id) }}" class="d-inline">
+                  <button type="submit" class="btn btn-sm {{ 'btn-accent' if t.done_today else 'btn-outline-light' }}" title="{{ 'Undo today' if t.done_today else 'Mark done for today' }}">
+                    <i class="bi {{ 'bi-check-circle-fill' if t.done_today else 'bi-check-lg' }}"></i>
+                  </button>
+                </form>
+              </div>
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="empty-state">No daily reminders set up yet.</p>
+      {% endif %}
+    </div>
+
+    <div class="card-panel mt-3">
       <h2 class="panel-title"><i class="bi bi-bell"></i> Reminders</h2>
       {% if reminders %}
         <ul class="list-plain">
