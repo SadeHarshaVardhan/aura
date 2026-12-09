@@ -655,8 +655,7 @@ document.addEventListener("DOMContentLoaded", function () {
           activateCamUI("register");
         } else if (data.mode === "simulation") {
           camWidget.classList.remove("d-none");
-          if (camStatusBadge) camStatusBadge.textContent = "Camera busy (Simulation running on Vision page)";
-          camStartBtn.disabled = true;
+          if (camStatusBadge) camStatusBadge.textContent = "Camera busy (Simulation running on Vision page) - Start will take over";
         }
       })
       .catch(function () {});
