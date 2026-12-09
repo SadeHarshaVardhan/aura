@@ -17,6 +17,7 @@ document.addEventListener("DOMContentLoaded", function () {
   const activePersonName = document.getElementById("activePersonName");
   const activePersonClear = document.getElementById("activePersonClear");
   const chatThreadSwitcher = document.getElementById("chatThreadSwitcher");
+  const clearHistoryBtn = document.getElementById("clearHistoryBtn");
 
   const bubbleClasses = {
     user: "user",
@@ -178,6 +179,24 @@ document.addEventListener("DOMContentLoaded", function () {
     chatThreadSwitcher.addEventListener("change", function () {
       activateForKey(chatThreadSwitcher.value, { divider: false });
     });
+  }
+
+  function clearHistory() {
+    const label = threadLabel(activeThreadKey);
+    const confirmed = window.confirm(
+      activeThreadKey === "general"
+        ? "Clear the general chat history? This can't be undone."
+        : "Clear chat history with " + label + "? This can't be undone."
+    );
+    if (!confirmed) return;
+    threads[activeThreadKey] = [];
+    history = threads[activeThreadKey];
+    saveThreads();
+    renderThread(activeThreadKey);
+  }
+
+  if (clearHistoryBtn) {
+    clearHistoryBtn.addEventListener("click", clearHistory);
   }
 
   // Restore whichever thread (and recognized person) was active before the
