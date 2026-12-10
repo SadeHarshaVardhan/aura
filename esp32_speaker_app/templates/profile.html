@@ -1,0 +1,116 @@
+{% extends "base.html" %}
+{% block title %}{{ user.name }}{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+  <h1 class="page-heading mb-0">{{ user.name }}</h1>
+  <a href="{{ back_url }}" class="btn btn-outline-light"><i class="bi bi-arrow-left"></i> Back to {{ type_label }}s</a>
+</div>
+
+<div class="row g-3">
+  <div class="col-md-5">
+    <div class="card-panel">
+      <h2 class="panel-title"><i class="bi bi-person-badge"></i> Personal Info</h2>
+      <dl class="info-list">
+        <dt>Type</dt><dd>{{ type_label }}</dd>
+        <dt>Age</dt><dd>{{ user.age }}</dd>
+        {% if user_type == 'student' %}
+          <dt>Class</dt><dd>{{ user.class }}</dd>
+          <dt>School</dt><dd>{{ user.school }}</dd>
+          <dt>Subjects</dt><dd>{{ user.subjects|join(', ') if user.subjects else '—' }}</dd>
+        {% elif user_type == 'adult' %}
+          <dt>Occupation</dt><dd>{{ user.occupation }}</dd>
+          <dt>Interests</dt><dd>{{ user.interests|join(', ') if user.interests else '—' }}</dd>
+        {% elif user_type == 'elderly' %}
+          <dt>Emergency Contact</dt><dd>{{ user.emergency_name }}</dd>
+          <dt>Emergency Phone</dt><dd>{{ user.emergency_phone }}</dd>
+        {% endif %}
+      </dl>
+    </div>
+
+    <div class="card-panel mt-3">
+      <h2 class="panel-title"><i class="bi bi-clock-history"></i> Activity History</h2>
+      {% if activity %}
+        <ul class="list-plain">
+          {% for a in activity %}
+            <li><span class="text-muted">{{ a.timestamp }}</span> &mdash; {{ a.event }}</li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="empty-state">No activity recorded yet.</p>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="col-md-7">
+    <div class="card-panel">
+      <h2 class="panel-title"><i class="bi bi-alarm"></i> Daily Reminders</h2>
+      {% if daily_reminders %}
+        <ul class="list-plain task-list">
+          {% for t in daily_reminders %}
+            <li>
+              <div>
+                <div class="fw-semibold">
+                  {{ t.title }}
+                  {% if t.due_today %}<span class="badge-due-today">Today</span>{% endif %}
+                </div>
+                <div class="text-muted small">{{ t.repeat_label }} &middot; {{ t.time }}</div>
+              </div>
+              <div class="task-actions">
+                <form method="POST" action="{{ url_for('toggle_task', task_id=t.id) }}" class="d-inline">
+                  <button type="submit" class="btn btn-sm {{ 'btn-accent' if t.done_today else 'btn-outline-light' }}" title="{{ 'Undo today' if t.done_today else 'Mark done for today' }}">
+                    <i class="bi {{ 'bi-check-circle-fill' if t.done_today else 'bi-check-lg' }}"></i>
+                  </button>
+                </form>
+              </div>
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="empty-state">No daily reminders set up yet.</p>
+      {% endif %}
+    </div>
+
+    <div class="card-panel mt-3">
+      <h2 class="panel-title"><i class="bi bi-bell"></i> Reminders</h2>
+      {% if reminders %}
+        <ul class="list-plain">
+          {% for t in reminders %}
+            <li><span class="fw-semibold">{{ t.date }} {{ t.time }}</span> &mdash; {{ t.title }}</li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="empty-state">No upcoming reminders.</p>
+      {% endif %}
+    </div>
+
+    <div class="card-panel mt-3">
+      <h2 class="panel-title"><i class="bi bi-list-task"></i> Pending Tasks</h2>
+      {% if pending_tasks %}
+        <ul class="list-plain">
+          {% for t in pending_tasks %}
+            <li>
+              <span class="fw-semibold">{{ t.date }} {{ t.time }}</span> &mdash; {{ t.title }}
+              {% if t.description %}<div class="text-muted small">{{ t.description }}</div>{% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="empty-state">No pending tasks.</p>
+      {% endif %}
+    </div>
+
+    <div class="card-panel mt-3">
+      <h2 class="panel-title"><i class="bi bi-check2-circle"></i> Completed Tasks</h2>
+      {% if completed_tasks %}
+        <ul class="list-plain">
+          {% for t in completed_tasks %}
+            <li class="text-muted"><span class="fw-semibold">{{ t.date }} {{ t.time }}</span> &mdash; {{ t.title }}</li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="empty-state">No completed tasks yet.</p>
+      {% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}

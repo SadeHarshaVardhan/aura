@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{% block title %}Vision{% endblock %}
+{% block content %}
+<h1 class="page-heading mb-3">Vision</h1>
+
+<div class="card-panel mb-3">
+  <h2 class="panel-title"><i class="bi bi-cone-striped"></i> Simulation</h2>
+  <p class="text-muted small">YOLO obstacle-distance overlay on the live camera feed.</p>
+  <div class="vision-stream-wrap vision-stream-wrap-big mb-3">
+    <button type="button" class="vision-fullscreen-btn" aria-label="Toggle fullscreen"><i class="bi bi-arrows-fullscreen"></i></button>
+    <img id="simulationStream" class="vision-stream d-none" alt="Simulation stream">
+    <div id="simulationPlaceholder" class="vision-placeholder">Camera off</div>
+    <div id="simulationLoading" class="vision-loading-overlay"><div class="vision-loading-spinner"></div><span>Opening camera...</span></div>
+  </div>
+  <button id="simulationToggle" class="btn btn-accent" type="button">Start Simulation</button>
+  <p id="simulationError" class="text-danger small mt-2 mb-0"></p>
+</div>
+
+<div class="card-panel mb-3">
+  <h2 class="panel-title"><i class="bi bi-person-bounding-box"></i> Recognize</h2>
+  <p class="text-muted small">Starts the camera and greets anyone registered below when seen.</p>
+  <div class="vision-stream-wrap vision-stream-wrap-big mb-3">
+    <button type="button" class="vision-fullscreen-btn" aria-label="Toggle fullscreen"><i class="bi bi-arrows-fullscreen"></i></button>
+    <img id="recognizeStream" class="vision-stream d-none" alt="Recognize stream">
+    <div id="recognizePlaceholder" class="vision-placeholder">Camera off</div>
+    <div id="recognizeLoading" class="vision-loading-overlay"><div class="vision-loading-spinner"></div><span>Opening camera...</span></div>
+  </div>
+  <button id="recognizeToggle" class="btn btn-accent" type="button">Start Recognition</button>
+  <p id="recognizeError" class="text-danger small mt-2 mb-0"></p>
+
+  <div id="recognizeGreeting" class="vision-greeting-card d-none mt-3">
+    <div class="vision-greeting-name"><i class="bi bi-stars"></i> <span id="recognizeGreetingText"></span></div>
+    <ul id="recognizeScheduleList" class="list-plain vision-schedule-list"></ul>
+  </div>
+</div>
+
+<div class="card-panel mb-3">
+  <h2 class="panel-title"><i class="bi bi-person-plus"></i> Register Face</h2>
+  <div class="vision-stream-wrap vision-stream-wrap-big mb-3">
+    <button type="button" class="vision-fullscreen-btn" aria-label="Toggle fullscreen"><i class="bi bi-arrows-fullscreen"></i></button>
+    <img id="registerStream" class="vision-stream d-none" alt="Register stream">
+    <div id="registerPlaceholder" class="vision-placeholder">Camera off</div>
+    <div id="registerLoading" class="vision-loading-overlay"><div class="vision-loading-spinner"></div><span>Opening camera...</span></div>
+  </div>
+  <div class="row g-2 mb-2">
+    <div class="col-sm-6">
+      <label class="form-label small">Name</label>
+      <input type="text" id="registerName" class="form-control form-control-sm" placeholder="e.g. Harsha">
+    </div>
+    <div class="col-sm-6">
+      <label class="form-label small">Link to existing profile (optional)</label>
+      <select id="registerUserChoice" class="form-select form-select-sm">
+        <option value="">No linked profile</option>
+        {% if chat_users.student %}
+        <optgroup label="Students">
+          {% for u in chat_users.student %}
+          <option value="student:{{ u.id }}">{{ u.name }}</option>
+          {% endfor %}
+        </optgroup>
+        {% endif %}
+        {% if chat_users.adult %}
+        <optgroup label="Adults">
+          {% for u in chat_users.adult %}
+          <option value="adult:{{ u.id }}">{{ u.name }}</option>
+          {% endfor %}
+        </optgroup>
+        {% endif %}
+        {% if chat_users.elderly %}
+        <optgroup label="Elderly">
+          {% for u in chat_users.elderly %}
+          <option value="elderly:{{ u.id }}">{{ u.name }}</option>
+          {% endfor %}
+        </optgroup>
+        {% endif %}
+      </select>
+    </div>
+  </div>
+  <div class="d-flex gap-2">
+    <button id="registerStartBtn" type="button" class="btn btn-outline-light btn-sm">Start Camera</button>
+    <button id="registerCaptureBtn" type="button" class="btn btn-accent btn-sm" disabled>Capture Face</button>
+    <button id="registerStopBtn" type="button" class="btn btn-outline-light btn-sm" disabled>Stop</button>
+  </div>
+  <p id="registerStatus" class="small text-muted mt-2 mb-0"></p>
+</div>
+
+<div class="card-panel">
+  <h2 class="panel-title"><i class="bi bi-people"></i> Registered Faces</h2>
+  {% if faces %}
+  <ul class="list-plain">
+    {% for face in faces %}
+    <li class="d-flex justify-content-between align-items-center">
+      <span>
+        {{ face.name }}
+        {% if face.linked_name %}<span class="text-muted small">&middot; linked to {{ face.linked_name }}</span>{% endif %}
+        <span class="text-muted small">&middot; {{ face.sample_count }} samples</span>
+      </span>
+      <form method="POST" action="{{ url_for('vision_faces_delete', face_id=face.id) }}" class="confirm-form" data-confirm-message="Remove this registered face?">
+        <button type="submit" class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i></button>
+      </form>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="empty-state">No faces registered yet.</p>
+  {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/vision.js') }}"></script>
+{% endblock %}
