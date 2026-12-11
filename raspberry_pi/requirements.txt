@@ -1,0 +1,5 @@
+Flask==3.0.3
+opencv-contrib-python==5.1.0.95
+ultralytics==8.4.230
+pyserial
+requests

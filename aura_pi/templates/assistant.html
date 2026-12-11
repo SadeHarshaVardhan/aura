@@ -1,0 +1,134 @@
+{% extends "base.html" %}
+{% block title %}Aura{% endblock %}
+{% block content %}
+<div class="assistant-page">
+  <div class="assistant-header">
+    <div>
+      <h1 class="page-heading mb-0"><i class="bi bi-stars"></i> Aura</h1>
+      <p class="text-muted mb-0 small">Ask anything, say "remind me to..." to schedule, or type @ to pull up someone's tasks.</p>
+    </div>
+    <div class="d-flex gap-2 align-items-center">
+      <select id="chatThreadSwitcher" class="form-select form-select-sm" title="Switch to a past chat thread" style="max-width: 170px;">
+        <option value="general">General chat</option>
+      </select>
+      <button id="clearHistoryBtn" class="btn-speaker" type="button" aria-label="Clear chat history" title="Clear this chat's history">
+        <i class="bi bi-trash3"></i>
+      </button>
+      <button id="camToggle" class="btn-speaker" type="button" aria-label="Toggle camera panel" title="Face recognition / registration">
+        <i class="bi bi-camera-video"></i>
+      </button>
+      <button id="speakerToggle" class="btn-speaker" type="button" aria-label="Toggle spoken replies" title="Aura will speak replies aloud">
+        <i class="bi bi-volume-up-fill"></i>
+      </button>
+    </div>
+  </div>
+
+  <div id="activePersonChip" class="active-person-chip d-none">
+    <i class="bi bi-person-check-fill"></i>
+    <span>Chatting as <strong id="activePersonName"></strong></span>
+    <button type="button" id="activePersonClear" aria-label="Clear active person">&times;</button>
+  </div>
+
+  <div id="camWidget" class="cam-widget d-none">
+    <div class="cam-widget-modes">
+      <button type="button" class="btn btn-sm btn-outline-light active" data-cam-mode="recognize">Recognize</button>
+      <button type="button" class="btn btn-sm btn-outline-light" data-cam-mode="register">Register</button>
+      <span id="camStatusBadge" class="text-muted small ms-auto align-self-center">Camera off</span>
+    </div>
+    <div class="vision-stream-wrap">
+      <img id="camStream" class="vision-stream d-none" alt="Camera preview">
+      <div id="camPlaceholder" class="vision-placeholder">Camera off</div>
+      <div id="camLoading" class="vision-loading-overlay"><div class="vision-loading-spinner"></div><span>Opening camera...</span></div>
+    </div>
+    <div id="camRegisterFields" class="mb-2 d-none">
+      <input type="text" id="camRegisterName" class="form-control form-control-sm" placeholder="Name">
+    </div>
+    <div class="d-flex gap-2">
+      <button id="camStartBtn" type="button" class="btn btn-outline-light btn-sm">Start Camera</button>
+      <button id="camCaptureBtn" type="button" class="btn btn-accent btn-sm d-none">Capture Face</button>
+      <button id="camStopBtn" type="button" class="btn btn-outline-light btn-sm d-none">Stop</button>
+    </div>
+    <p id="camStatus" class="small text-muted mt-2 mb-0"></p>
+  </div>
+
+  <div id="assistantMessages" class="assistant-messages">
+    <div class="chat-bubble assistant">Hi, I'm Aura. Ask me anything, ask me to schedule a reminder, or type <strong>@</strong> followed by a name to see that person's upcoming tasks. You can also open the camera above to register a face or get greeted automatically.</div>
+  </div>
+
+  <form id="assistantForm" class="assistant-composer">
+    <div class="assistant-input-wrap">
+      <input id="assistantInput" type="text" class="form-control" placeholder="Message Aura, or type @ for a name..." autocomplete="off">
+      <div id="mentionDropdown" class="mention-dropdown"></div>
+    </div>
+    <button id="micButton" class="btn-mic" type="button" aria-label="Record voice message" title="Talk to Aura">
+      <i class="bi bi-mic-fill"></i>
+    </button>
+    <button type="submit" class="btn btn-accent" aria-label="Send">
+      <i class="bi bi-send-fill"></i>
+    </button>
+  </form>
+</div>
+
+<template id="chatConfirmTemplate">
+  <div class="chat-confirm-card">
+    <div class="mb-2">
+      <label class="form-label small">Title</label>
+      <input type="text" class="form-control form-control-sm" data-field="title">
+    </div>
+    <div class="mb-2">
+      <label class="form-label small">Description</label>
+      <input type="text" class="form-control form-control-sm" data-field="description">
+    </div>
+    <div class="mb-2">
+      <label class="form-label small">Associated User</label>
+      <select class="form-select form-select-sm" data-field="user_choice">
+        <option value="" disabled>Select a user</option>
+        {% if chat_users.student %}
+        <optgroup label="Students">
+          {% for u in chat_users.student %}
+          <option value="student:{{ u.id }}">{{ u.name }}</option>
+          {% endfor %}
+        </optgroup>
+        {% endif %}
+        {% if chat_users.adult %}
+        <optgroup label="Adults">
+          {% for u in chat_users.adult %}
+          <option value="adult:{{ u.id }}">{{ u.name }}</option>
+          {% endfor %}
+        </optgroup>
+        {% endif %}
+        {% if chat_users.elderly %}
+        <optgroup label="Elderly">
+          {% for u in chat_users.elderly %}
+          <option value="elderly:{{ u.id }}">{{ u.name }}</option>
+          {% endfor %}
+        </optgroup>
+        {% endif %}
+      </select>
+    </div>
+    <div class="row g-2 mb-2">
+      <div class="col-6">
+        <label class="form-label small">Date</label>
+        <input type="date" class="form-control form-control-sm" data-field="date">
+      </div>
+      <div class="col-6">
+        <label class="form-label small">Time</label>
+        <input type="time" class="form-control form-control-sm" data-field="time">
+      </div>
+    </div>
+    <div class="chat-confirm-actions">
+      <button type="button" class="btn btn-sm btn-outline-light" data-action="cancel">Cancel</button>
+      <button type="button" class="btn btn-sm btn-accent" data-action="confirm">Confirm</button>
+    </div>
+  </div>
+</template>
+
+<script id="assistantBootstrapData" type="application/json">
+  {
+    "users": {{ mention_users|tojson }}
+  }
+</script>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/assistant.js') }}"></script>
+{% endblock %}
