@@ -15,10 +15,13 @@ fall back to a friendly in-chat message - never a 500.
 import json
 import os
 
-from dotenv import load_dotenv
-from groq import Groq
+import re
 
-load_dotenv()
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:          # python-dotenv not installed: keys must be real environment variables
+    pass
 
 SCHEDULE_KEYWORDS = (
     "schedule", "remind", "reminder", "task", "appointment", "meeting", "book",
@@ -38,6 +41,7 @@ def _get_groq_client():
     if not api_key or api_key == "your_groq_api_key_here":
         raise RuntimeError("GROQ_API_KEY is not set. Add it to your .env file.")
     if _groq_client is None:
+        from groq import Groq    # lazy import: the app still starts if groq isn't installed yet
         _groq_client = Groq(api_key=api_key)
     return _groq_client
 
@@ -75,14 +79,31 @@ def _groq_complete(system_prompt, user_messages, json_mode, temperature, max_tok
     client = _get_groq_client()
     messages = [{"role": "system", "content": system_prompt}] + user_messages
     kwargs = {"response_format": {"type": "json_object"}} if json_mode else {}
-    completion = client.chat.completions.create(
-        model=_groq_model(),
-        messages=messages,
-        temperature=temperature,
-        max_tokens=max_tokens,
-        **kwargs,
-    )
-    return completion.choices[0].message.content.strip()
+    model = _groq_model()
+    is_qwen = "qwen" in model.lower()
+    if is_qwen:
+        max_tokens = max(max_tokens, 800)      # Qwen "thinks" first and that counts against the limit
+
+    def _call(extra):
+        return client.chat.completions.create(
+            model=model,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            **kwargs,
+            **extra,
+        )
+
+    try:
+        completion = _call({"reasoning_format": "hidden"} if is_qwen else {})
+    except Exception as exc:
+        if is_qwen and "reasoning" in str(exc).lower():
+            completion = _call({})
+        else:
+            raise
+
+    text = completion.choices[0].message.content or ""
+    return re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
 
 
 def _google_complete(system_prompt, user_messages, json_mode, temperature, max_tokens):
@@ -107,7 +128,7 @@ def _google_complete(system_prompt, user_messages, json_mode, temperature, max_t
         contents=contents,
         config=config,
     )
-    return response.text.strip()
+    return (response.text or "").strip()
 
 
 def detect_intent(message):

@@ -11,16 +11,41 @@ treats any exception from here as "voice unavailable".
 """
 
 import io
+import os
 import wave
 
+# Speech engine (environment variables, all optional):
+#   AURA_STT_ENGINE    auto (default) | faster | openai
+#                      "faster" = faster-whisper: several times faster on a Raspberry Pi
+#                      (pip3 install --break-system-packages faster-whisper)
+#                      "openai" = the original openai-whisper
+#   AURA_WHISPER_MODEL tiny | base | small   (default: base for faster-whisper, tiny for openai-whisper)
+#   AURA_STT_LANGUAGE  e.g. en  (default: detect automatically)
 _model = None
+_engine = None
 
 
 def _get_model():
-    global _model
-    if _model is None:
-        import whisper
-        _model = whisper.load_model("base")
+    global _model, _engine
+    if _model is not None:
+        return _model
+
+    preference = os.environ.get("AURA_STT_ENGINE", "auto").strip().lower()
+    size = os.environ.get("AURA_WHISPER_MODEL", "").strip()
+
+    if preference in ("auto", "faster"):
+        try:
+            from faster_whisper import WhisperModel
+            _model = WhisperModel(size or "base", device="cpu", compute_type="int8")
+            _engine = "faster"
+            return _model
+        except ImportError:
+            if preference == "faster":
+                raise
+
+    import whisper
+    _model = whisper.load_model(size or "tiny")
+    _engine = "openai"
     return _model
 
 
@@ -59,5 +84,11 @@ def transcribe_wav(wav_bytes):
         return ""
 
     model = _get_model()
-    result = model.transcribe(audio, fp16=False)
+    language = os.environ.get("AURA_STT_LANGUAGE", "").strip() or None
+
+    if _engine == "faster":
+        segments, _info = model.transcribe(audio, language=language, beam_size=1)
+        return " ".join(segment.text.strip() for segment in segments).strip()
+
+    result = model.transcribe(audio, language=language, fp16=False)
     return (result.get("text") or "").strip()

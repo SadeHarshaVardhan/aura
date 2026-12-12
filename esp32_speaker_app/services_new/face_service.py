@@ -31,6 +31,10 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FACES_DB_PATH = os.path.join(BASE_DIR, "data", "faces.json")
 SAMPLES_DIR = os.path.join(BASE_DIR, "data", "face_samples")
 
+# Raspberry Pi: the Haar cascade is run on a downscaled copy of the frame (much faster),
+# and the box is scaled back up so the saved face crops are still taken at full resolution.
+DETECT_WIDTH = 400
+
 FACE_SIZE = (120, 120)
 MIN_FACE_SIZE = (80, 80)
 CONFIDENCE_THRESHOLD = 75.0  # LBPH distance; lower = better match.
@@ -79,10 +83,24 @@ def detect_face(frame):
     single call with a moderately loose scaleFactor rather than a
     strict-then-loose retry."""
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    boxes = _get_cascade().detectMultiScale(gray, scaleFactor=1.08, minNeighbors=4, minSize=MIN_FACE_SIZE)
+
+    height, width = gray.shape[:2]
+    scale = 1.0
+    small = gray
+    min_size = MIN_FACE_SIZE
+    if width > DETECT_WIDTH:
+        scale = DETECT_WIDTH / float(width)
+        small = cv2.resize(gray, (DETECT_WIDTH, int(height * scale)))
+        min_size = (max(20, int(MIN_FACE_SIZE[0] * scale)), max(20, int(MIN_FACE_SIZE[1] * scale)))
+
+    boxes = _get_cascade().detectMultiScale(small, scaleFactor=1.08, minNeighbors=4, minSize=min_size)
     box = _largest_box(boxes)
     if box is None:
         return None, None
+
+    if scale != 1.0:
+        x, y, w, h = box
+        box = (int(x / scale), int(y / scale), int(w / scale), int(h / scale))
     return box, _prep_crop(gray, box)
 
 
@@ -113,6 +131,11 @@ def _ensure_trained():
     global _recognizer, _label_to_face, _trained
     if _trained:
         return
+    if not hasattr(cv2, "face"):
+        raise RuntimeError(
+            "cv2.face is missing. On the Pi install OpenCV with the contrib modules: "
+            "pip3 install --break-system-packages opencv-contrib-python"
+        )
     images, labels, label_to_face = _load_training_data()
     _label_to_face = label_to_face
     _recognizer = None

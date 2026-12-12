@@ -1,38 +1,51 @@
 """
-Aura voice assistant
-  ESP32 + INMP441 mic  ->  Python (Vosk speech recognition)  ->  text
-  text -> reply -> pyttsx3 speech -> ESP32 speaker
+Aura voice assistant - Raspberry Pi version
+  ESP32 + INMP441 mic  ->  Raspberry Pi (Vosk speech recognition)  ->  text
+  text -> reply -> espeak speech -> ESP32 speaker
+
+The ESP32 firmware is unchanged: flash aura_assistant.ino as before, then plug the
+ESP32 into the Pi with a USB cable.
 
 Run:
-  python aura_assistant.py          listen and reply (Ctrl+C to quit)
-  python aura_assistant.py --test   mic check: live level meter for 10 s
+  python3 aura_assistant_pi.py          listen and reply (Ctrl+C to quit)
+  python3 aura_assistant_pi.py --test   mic check: live level meter for 10 s
 
-Setup once:
-  pip install pyserial pyttsx3 soundfile numpy scipy vosk
-  Download a Vosk model from https://alphacephei.com/vosk/models
-  (vosk-model-small-en-in-0.4 for Indian English, or vosk-model-small-en-us-0.15),
-  unzip it, and rename the folder to "model" next to this script.
+Setup once (Raspberry Pi OS, 64-bit recommended):
+  sudo apt update
+  sudo apt install -y espeak-ng libsndfile1 python3-pip python3-numpy python3-scipy
+  pip3 install --break-system-packages pyserial soundfile vosk
+  sudo usermod -aG dialout $USER        (then log out and back in, so the Pi may use the USB port)
+
+  Vosk model: put the folder "model" (or "vosk-model-small-en-us-0.15") next to this script,
+  or let the script download vosk-model-small-en-us-0.15 automatically the first time.
 """
 
 import sys
 import os
 import json
 import time
+import shutil
+import subprocess
 import tempfile
 from datetime import datetime
 from math import gcd
 
 import numpy as np
 import serial
-import pyttsx3
+import serial.tools.list_ports
 import soundfile as sf
 from scipy.signal import resample_poly
 
-PORT = "COM9"
+# "auto" = the first USB serial device (ESP32 = /dev/ttyUSB0 or /dev/ttyACM0).
+# Or fix it yourself, e.g. "/dev/ttyUSB0"
+PORT = "auto"
 BAUD = 460800
 SAMPLE_RATE = 16000
 BLOCK = 512
-MODEL_PATH = "model"
+HERE = os.path.dirname(os.path.abspath(__file__))
+MODEL_FOLDERS = ["model", "vosk-model-small-en-us-0.15"]   # looked for next to this script
+MODEL_NAME = "vosk-model-small-en-us-0.15"                 # downloaded if no folder is found
+SPEAK_WORDS_PER_MIN = 150
 
 SPK_HEADER = bytes([0xA5, 0x5A])
 CMD_HEADER = bytes([0xA5, 0x5B])
@@ -46,10 +59,21 @@ NOISE_WORDS = {"the", "huh", "a", "uh", "um", "hmm", "and", "but", "i"}
 
 
 # ===================== Serial link =====================
+def find_port():
+    if PORT != "auto":
+        return PORT
+    candidates = sorted(p.device for p in serial.tools.list_ports.comports()
+                        if "ttyUSB" in p.device or "ttyACM" in p.device)
+    return candidates[0] if candidates else None
+
+
 def connect():
-    print("Connecting to Aura...")
+    port = find_port()
+    if port is None:
+        raise serial.SerialException("no USB serial device found - is the ESP32 plugged in?")
+    print(f"Connecting to Aura on {port}...")
     ser = serial.Serial()
-    ser.port = PORT
+    ser.port = port
     ser.baudrate = BAUD
     ser.timeout = 2
     ser.write_timeout = 5
@@ -116,19 +140,24 @@ class Mic:
 
 # ===================== Speaker =====================
 def synthesize(text, filename):
-    engine = pyttsx3.init()          # fresh engine each time (Windows SAPI bug)
-    engine.setProperty("rate", 150)
-    engine.setProperty("volume", 1.0)
-    engine.save_to_file(text, filename)
-    engine.runAndWait()
-    engine.stop()
-    del engine
+    """Text -> WAV file using espeak-ng (sudo apt install espeak-ng)."""
+    exe = shutil.which("espeak-ng") or shutil.which("espeak")
+    if exe:
+        subprocess.run([exe, "-s", str(SPEAK_WORDS_PER_MIN), "-a", "150", "-w", filename, text],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        import pyttsx3                     # fallback if espeak is missing
+        engine = pyttsx3.init()
+        engine.setProperty("rate", SPEAK_WORDS_PER_MIN)
+        engine.save_to_file(text, filename)
+        engine.runAndWait()
+        engine.stop()
 
     for _ in range(50):
         if os.path.exists(filename) and os.path.getsize(filename) > 44:
             return
         time.sleep(0.05)
-    raise RuntimeError("TTS did not produce any audio")
+    raise RuntimeError("Text-to-speech produced no audio. Install it with: sudo apt install espeak-ng")
 
 
 def to_pcm16(audio, rate):
@@ -235,15 +264,21 @@ def assistant(ser):
         print("Vosk is not installed. Run:  pip install vosk")
         return
 
-    if not os.path.isdir(MODEL_PATH):
-        print(f"No Vosk model folder '{MODEL_PATH}' next to this script.")
-        print("Download one from https://alphacephei.com/vosk/models, unzip it, "
-              "and rename the folder to 'model'.")
-        return
-
     SetLogLevel(-1)
-    print("Loading speech model...")
-    model = Model(MODEL_PATH)
+    model_dir = next((os.path.join(HERE, f) for f in MODEL_FOLDERS
+                      if os.path.isdir(os.path.join(HERE, f))), None)
+    if model_dir:
+        print(f"Loading speech model from {os.path.basename(model_dir)}...")
+        model = Model(model_dir)
+    else:
+        print(f"Loading speech model '{MODEL_NAME}' (downloads the first time, ~40 MB)...")
+        try:
+            model = Model(model_name=MODEL_NAME)
+        except Exception as e:
+            print("Could not download the model:", e)
+            print("Download it on another computer from https://alphacephei.com/vosk/models, "
+                  "unzip it and copy the folder next to this script as 'model'.")
+            return
     rec = KaldiRecognizer(model, SAMPLE_RATE)
 
     mic = Mic(ser)
@@ -286,8 +321,9 @@ def main():
     try:
         ser = connect()
     except serial.SerialException as e:
-        print(f"Could not open {PORT}: {e}")
-        print("Close any other program using the port (old script, Serial Monitor).")
+        print(f"Could not open the ESP32: {e}")
+        print("Check the USB cable, close any other program using the port, and make sure you ran:")
+        print("  sudo usermod -aG dialout $USER   (then log out and back in)")
         return
 
     try:

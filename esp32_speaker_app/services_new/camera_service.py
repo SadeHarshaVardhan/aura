@@ -10,6 +10,8 @@ thread so that importing this module (e.g. at Flask startup) never
 requires opencv/ultralytics to already be installed.
 """
 
+import os
+import sys
 import threading
 import time
 
@@ -18,11 +20,16 @@ MODE_SIMULATION = "simulation"
 MODE_FACE_REGISTER = "face_register"
 MODE_FACE_WATCH = "face_watch"
 
-CAMERA_INDEX = 0
-FRAME_WIDTH = 1280
-FRAME_HEIGHT = 720
+# Raspberry Pi friendly defaults. Override with environment variables if needed.
+#   AURA_CAMERA_INDEX      0  (or a path like /dev/video0)
+#   AURA_STEREO_LEFT_ONLY  1  if your USB stereo camera sends both eyes side by side
+_cam = os.environ.get("AURA_CAMERA_INDEX", "0")
+CAMERA_INDEX = int(_cam) if _cam.isdigit() else _cam
+FRAME_WIDTH = int(os.environ.get("AURA_FRAME_WIDTH", "640"))    # 640x480 keeps YOLO/faces usable on a Pi
+FRAME_HEIGHT = int(os.environ.get("AURA_FRAME_HEIGHT", "480"))
 TARGET_FPS = 15
-JPEG_QUALITY = 80
+JPEG_QUALITY = 75
+STEREO_LEFT_ONLY = os.environ.get("AURA_STEREO_LEFT_ONLY", "0") == "1"
 
 
 class CameraManager:
@@ -94,14 +101,22 @@ class CameraManager:
     def _start_locked(self):
         import cv2
 
-        cap = cv2.VideoCapture(CAMERA_INDEX)
+        # On Linux/Pi use the V4L2 backend directly: faster to open and more reliable for USB cameras
+        if sys.platform.startswith("linux"):
+            cap = cv2.VideoCapture(CAMERA_INDEX, cv2.CAP_V4L2)
+        else:
+            cap = cv2.VideoCapture(CAMERA_INDEX)
         if not cap.isOpened():
             cap.release()
-            self._error = "Could not open the camera (index {}).".format(CAMERA_INDEX)
+            self._error = "Could not open the camera ({}). Check the USB cable and that no other " \
+                          "program is using it.".format(CAMERA_INDEX)
             return False
 
+        # MJPG lets a USB camera deliver full frame rate over USB 2 (raw YUYV is much slower)
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_WIDTH)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT)
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)         # always the newest frame, no lag
         self._cap = cap
         self._running = True
         self._thread = threading.Thread(target=self._loop, daemon=True)
@@ -125,7 +140,20 @@ class CameraManager:
     def _loop(self):
         import cv2
 
-        from services import face_service, simulation_service
+        # Import each service on its own, so a missing package for one (e.g. ultralytics for
+        # simulation) doesn't also take down the others or silently kill this thread.
+        try:
+            from services import face_service
+        except Exception as exc:
+            face_service = None
+            self._error = "Face features unavailable: {}".format(exc)
+            print("[camera_service]", self._error)
+        try:
+            from services import simulation_service
+        except Exception as exc:
+            simulation_service = None
+            self._error = "Simulation unavailable: {}".format(exc)
+            print("[camera_service]", self._error)
 
         delay = 1.0 / TARGET_FPS
         while self._running:
@@ -139,20 +167,24 @@ class CameraManager:
                 time.sleep(delay)
                 continue
 
+            if STEREO_LEFT_ONLY:
+                frame = frame[:, : frame.shape[1] // 2]   # side-by-side stereo: keep the left eye only
+
             self._latest_raw = frame
             mode = self.mode
 
             try:
-                if mode == MODE_SIMULATION:
+                if mode == MODE_SIMULATION and simulation_service is not None:
                     annotated, _status = simulation_service.process_frame(frame)
-                elif mode == MODE_FACE_REGISTER:
+                elif mode == MODE_FACE_REGISTER and face_service is not None:
                     annotated = face_service.annotate_for_register(frame)
-                elif mode == MODE_FACE_WATCH:
+                elif mode == MODE_FACE_WATCH and face_service is not None:
                     annotated, result = face_service.process_frame_watch(frame)
                     self._watch_result = result
                 else:
                     annotated = frame
-            except Exception:
+            except Exception as exc:
+                self._error = "Frame processing failed: {}".format(exc)
                 annotated = frame
 
             encoded, buf = cv2.imencode(

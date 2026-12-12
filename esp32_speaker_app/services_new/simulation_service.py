@@ -32,6 +32,10 @@ from sim3u import (
 
 MODEL_FILE = os.path.join(os.path.dirname(os.path.abspath(sim3u.__file__)), MODEL_PATH)
 
+# Raspberry Pi: run YOLO on the CPU at a small size. Raise AURA_SIM_IMGSZ (e.g. 416 or 640)
+# for better accuracy if your Pi keeps up.
+IMG_SIZE = int(os.environ.get("AURA_SIM_IMGSZ", "320"))
+
 _model = None
 
 
@@ -50,7 +54,7 @@ def process_frame(frame):
     center_x = width // 2
     focal_px = (width / 2.0) / math.tan(math.radians(HFOV_DEG) / 2.0)
 
-    results = model(frame, conf=CONFIDENCE, verbose=False)
+    results = model(frame, conf=CONFIDENCE, imgsz=IMG_SIZE, device="cpu", verbose=False)
     result = results[0]
     output = result.plot()
 
