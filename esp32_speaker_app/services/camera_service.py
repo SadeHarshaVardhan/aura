@@ -10,6 +10,7 @@ thread so that importing this module (e.g. at Flask startup) never
 requires opencv/ultralytics to already be installed.
 """
 
+import sys
 import threading
 import time
 
@@ -94,7 +95,12 @@ class CameraManager:
     def _start_locked(self):
         import cv2
 
-        cap = cv2.VideoCapture(CAMERA_INDEX)
+        # On Windows, the default backend (MSMF) repeatedly resets many webcams -
+        # the LED blinks on/off and no frame ever arrives. DirectShow is stable.
+        if sys.platform == "win32":
+            cap = cv2.VideoCapture(CAMERA_INDEX, cv2.CAP_DSHOW)
+        else:
+            cap = cv2.VideoCapture(CAMERA_INDEX)
         if not cap.isOpened():
             cap.release()
             self._error = "Could not open the camera (index {}).".format(CAMERA_INDEX)

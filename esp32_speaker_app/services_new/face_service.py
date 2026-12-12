@@ -25,7 +25,7 @@ import time
 import cv2
 import numpy as np
 
-from services.json_database import JsonDatabase
+from .json_database import JsonDatabase
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FACES_DB_PATH = os.path.join(BASE_DIR, "data", "faces.json")

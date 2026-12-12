@@ -101,9 +101,13 @@ class CameraManager:
     def _start_locked(self):
         import cv2
 
-        # On Linux/Pi use the V4L2 backend directly: faster to open and more reliable for USB cameras
+        # On Linux/Pi use the V4L2 backend directly: faster to open and more reliable for USB cameras.
+        # On Windows, the default backend (MSMF) repeatedly resets many webcams - the LED blinks
+        # on/off and no frame ever arrives - so force DirectShow instead.
         if sys.platform.startswith("linux"):
             cap = cv2.VideoCapture(CAMERA_INDEX, cv2.CAP_V4L2)
+        elif sys.platform == "win32":
+            cap = cv2.VideoCapture(CAMERA_INDEX, cv2.CAP_DSHOW)
         else:
             cap = cv2.VideoCapture(CAMERA_INDEX)
         if not cap.isOpened():
@@ -143,13 +147,13 @@ class CameraManager:
         # Import each service on its own, so a missing package for one (e.g. ultralytics for
         # simulation) doesn't also take down the others or silently kill this thread.
         try:
-            from services import face_service
+            from . import face_service
         except Exception as exc:
             face_service = None
             self._error = "Face features unavailable: {}".format(exc)
             print("[camera_service]", self._error)
         try:
-            from services import simulation_service
+            from . import simulation_service
         except Exception as exc:
             simulation_service = None
             self._error = "Simulation unavailable: {}".format(exc)
