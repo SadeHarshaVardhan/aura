@@ -971,4 +971,7 @@ if __name__ == "__main__":
     # threaded=True: the /vision/*/stream MJPEG endpoints hold a connection
     # open, which would otherwise stall every other request (status polls,
     # page loads) behind the dev server's single worker thread.
-    app.run(debug=True, threaded=True)
+    # host="0.0.0.0": listen on all interfaces so the app is reachable both
+    # at http://127.0.0.1:5000 and at http://<this-machine's-LAN-ip>:5000.
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port, debug=True, threaded=True)
