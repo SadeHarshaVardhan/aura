@@ -37,6 +37,7 @@ MODEL_FILE = os.path.join(os.path.dirname(os.path.abspath(sim3u.__file__)), MODE
 IMG_SIZE = int(os.environ.get("AURA_SIM_IMGSZ", "320"))
 
 _model = None
+_face_service = None
 
 
 def _get_model():
@@ -45,6 +46,47 @@ def _get_model():
         from ultralytics import YOLO
         _model = YOLO(MODEL_FILE)
     return _model
+
+
+def _get_face_service():
+    """Lazily imports face_service; cached as False after a failed import
+    so a missing cv2.face module doesn't retry on every frame."""
+    global _face_service
+    if _face_service is False:
+        return None
+    if _face_service is None:
+        try:
+            from . import face_service
+            _face_service = face_service
+        except Exception as exc:
+            print("[simulation_service] face recognition unavailable:", exc)
+            _face_service = False
+            return None
+    return _face_service
+
+
+def _recognize_person(frame, x1, y1, x2, y2):
+    """Crops a detected 'person' box and tries to identify them via
+    face_service's registered faces. Returns the registered name,
+    "Unknown" if a face is visible but not recognized, or None if no
+    face is visible in the crop (e.g. back turned to the camera)."""
+    face_service = _get_face_service()
+    if face_service is None:
+        return None
+
+    x1c, y1c = max(0, int(x1)), max(0, int(y1))
+    x2c, y2c = min(frame.shape[1], int(x2)), min(frame.shape[0], int(y2))
+    if x2c <= x1c or y2c <= y1c:
+        return None
+
+    try:
+        box, face_crop = face_service.detect_face(frame[y1c:y2c, x1c:x2c])
+        if box is None:
+            return None
+        result = face_service.match(face_crop)
+    except Exception:
+        return None
+    return result["face"]["name"] if result else "Unknown"
 
 
 def process_frame(frame):
@@ -133,7 +175,13 @@ def process_frame(frame):
             box_color = (0, 255, 0)
             warning = "SAFE"
 
-        label = "{} {:.2f} | {:.2f}m | {}".format(class_name, confidence, distance_m, warning)
+        display_name = class_name
+        if class_name == "person":
+            face_name = _recognize_person(frame, x1, y1, x2, y2)
+            if face_name:
+                display_name = face_name
+
+        label = "{} {:.2f} | {:.2f}m | {}".format(display_name, confidence, distance_m, warning)
         cv2.rectangle(output, (int(x1), int(y1)), (int(x2), int(y2)), box_color, 2)
         label_y = int(y1) - 10 if y1 > 25 else int(y1) + 22
         cv2.putText(
