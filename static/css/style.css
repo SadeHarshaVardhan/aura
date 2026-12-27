@@ -749,6 +749,20 @@ a {
   margin: 0.4rem 0;
 }
 
+/* Reminder alarm banner (in-chat notification when a reminder is due) */
+.notice-activity {
+  background-color: rgba(255, 193, 7, 0.15);
+  border: 1px dashed rgba(255, 193, 7, 0.5);
+  color: var(--text-primary);
+  font-style: italic;
+  animation: reminder-pulse 2s ease-in-out infinite;
+}
+
+@keyframes reminder-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.7; }
+}
+
 /* Responsive */
 @media (max-width: 767.98px) {
   .sidebar {

@@ -6,6 +6,7 @@ document.addEventListener("DOMContentLoaded", function () {
   const speakerToggle = document.getElementById("speakerToggle");
   const mentionDropdown = document.getElementById("mentionDropdown");
   const confirmTemplate = document.getElementById("chatConfirmTemplate");
+  const notifyBtn = document.getElementById("notifyBtn");
 
   if (!messages || !form) return;
 
@@ -18,6 +19,102 @@ document.addEventListener("DOMContentLoaded", function () {
   const activePersonClear = document.getElementById("activePersonClear");
   const chatThreadSwitcher = document.getElementById("chatThreadSwitcher");
   const clearHistoryBtn = document.getElementById("clearHistoryBtn");
+
+  // ---------- reminder alarm (popup) ----------
+  const NOTIFIED_REMINDERS_KEY = "aura_notified_reminders";
+  let notifiedReminderKeys = loadNotifiedReminderKeys();
+  let reminderPollTimer = null;
+  let reminderPollErrorShown = false;
+
+  function initReminderAlarm() {
+    reminderPollTimer = setInterval(pollReminders, 15000);
+    pollReminders(); // initial check
+  }
+
+  function loadNotifiedReminderKeys() {
+    try {
+      return new Set(JSON.parse(localStorage.getItem(NOTIFIED_REMINDERS_KEY) || "[]"));
+    } catch (e) {
+      return new Set();
+    }
+  }
+
+  function saveNotifiedReminderKey(key) {
+    notifiedReminderKeys.add(key);
+    try {
+      localStorage.setItem(
+        NOTIFIED_REMINDERS_KEY,
+        JSON.stringify(Array.from(notifiedReminderKeys).slice(-100))
+      );
+    } catch (e) {}
+  }
+
+  function pollReminders() {
+    fetch("/reminders/upcoming")
+      .then(function (res) {
+        if (!res.ok) throw new Error("Reminder check failed.");
+        return res.json();
+      })
+      .then(function (data) {
+        reminderPollErrorShown = false;
+        const reminders = data.reminders || [];
+        reminders.forEach(function (rem) {
+          if (notifiedReminderKeys.has(rem.occurrence_key)) return;
+          showReminderAlarm(rem);
+        });
+      })
+      .catch(function () {
+        if (!reminderPollErrorShown) {
+          addBubble("error", "Couldn't check scheduled reminders. Please check the server connection.");
+          reminderPollErrorShown = true;
+        }
+      });
+  }
+
+  function showReminderAlarm(rem) {
+    saveNotifiedReminderKey(rem.occurrence_key);
+    const title = rem.is_recurring
+      ? "Reminder: " + rem.title + " (" + rem.repeat_label + ")"
+      : "Reminder: " + rem.title;
+    const body = rem.description
+      ? rem.title + "\n" + rem.description + "\n" + rem.user_name + " at " + rem.time
+      : rem.title + "\n" + rem.user_name + " at " + rem.time;
+
+    if ("Notification" in window && Notification.permission === "granted") {
+      const notification = new Notification(title, { body: body });
+      notification.onclick = function () {
+        window.focus();
+        notification.close();
+      };
+    }
+
+    const alertText = "Reminder for " + rem.user_name + ": " + rem.title +
+      (rem.description ? " - " + rem.description : "") + " at " + rem.time;
+    const bubble = addBubble("activity", "\u26A0 " + alertText);
+    const doneButton = document.createElement("button");
+    doneButton.type = "button";
+    doneButton.className = "btn btn-sm btn-outline-light ms-2";
+    doneButton.textContent = "Mark done";
+    doneButton.addEventListener("click", function () {
+      doneButton.disabled = true;
+      fetch("/reminders/dismiss/" + encodeURIComponent(rem.id), { method: "POST" })
+        .then(function (res) {
+          if (!res.ok) throw new Error("Reminder update failed.");
+          return res.json();
+        })
+        .then(function (data) {
+          if (!data.success) throw new Error(data.error || "Reminder update failed.");
+          bubble.remove();
+          addBubble("success", "Marked \"" + rem.title + "\" done.");
+        })
+        .catch(function () {
+          doneButton.disabled = false;
+          addBubble("error", "Couldn't mark that reminder done. Please try again.");
+        });
+    });
+    bubble.appendChild(doneButton);
+    speak(alertText);
+  }
 
   const bubbleClasses = {
     user: "user",
@@ -213,6 +310,7 @@ document.addEventListener("DOMContentLoaded", function () {
   }
   renderThread(activeThreadKey);
   updateThreadSwitcherOptions();
+  initReminderAlarm();
 
   // ---------- text-to-speech (Aura talks back) ----------
 
@@ -233,6 +331,30 @@ document.addEventListener("DOMContentLoaded", function () {
       } else {
         if (icon) icon.className = "bi bi-volume-up-fill";
         speakerToggle.classList.remove("muted");
+      }
+    });
+  }
+
+  if (notifyBtn) {
+    notifyBtn.addEventListener("click", function () {
+      if (!("Notification" in window)) {
+        addBubble("error", "Desktop notifications aren't supported in this browser.");
+        return;
+      }
+      if (Notification.permission === "granted") {
+        addBubble("success", "Reminder notifications are already enabled.");
+      } else if (Notification.permission === "denied") {
+        addBubble("error", "Notifications are blocked in browser settings. In-chat and spoken reminders still work while this page is open.");
+      } else {
+        Notification.requestPermission().then(function (perm) {
+          if (perm === "granted") {
+            addBubble("success", "Reminder notifications enabled.");
+          } else if (perm === "denied") {
+            addBubble("error", "Notifications blocked. In-chat and spoken reminders still work while this page is open.");
+          } else {
+            addBubble("error", "Notification permission wasn't granted.");
+          }
+        });
       }
     });
   }
@@ -339,6 +461,7 @@ document.addEventListener("DOMContentLoaded", function () {
         user_choice: select.value,
         date: card.querySelector('[data-field="date"]').value,
         time: card.querySelector('[data-field="time"]').value,
+        speak: speechEnabled,
       };
       fetch("/chat/confirm", {
         method: "POST",
@@ -373,6 +496,7 @@ document.addEventListener("DOMContentLoaded", function () {
     hideMentionDropdown();
     addBubble("user", message);
     pushHistory({ role: "user", content: message });
+    const priorHistory = history.slice(0, -1);
     input.value = "";
 
     fetch("/chat", {
@@ -380,8 +504,9 @@ document.addEventListener("DOMContentLoaded", function () {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         message: message,
-        history: history,
+        history: priorHistory,
         active_user: activePerson ? activePerson.type + ":" + activePerson.id : "",
+        speak: speechEnabled,
       }),
     })
       .then(function (res) { return res.json(); })

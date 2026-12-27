@@ -1,260 +1,209 @@
+"""Standalone camera simulation for registered-face recognition."""
+
+import time
+
 import cv2
 import numpy as np
-import math
-import time
-from ultralytics import YOLO
 
-# ============================================================
-# AURA AI VISION - LAPTOP PROTOTYPE
-# YOLOv8n object detection + perspective path + ground-plane
-# distance approximation.
-#
-# IMPORTANT: Distances are approximate until camera height,
-# pitch, focal length and image centre are calibrated.
-# ============================================================
+from services import face_service
 
-# Camera settings
 CAMERA_INDEX = 0
-FRAME_WIDTH = 1280
-FRAME_HEIGHT = 720
+CAP_WIDTH = 1280
+CAP_HEIGHT = 720
 
-# Lens-to-surface height (metres). Set this to the measured
-# height above the surface whose distance you want to estimate.
-CAMERA_HEIGHT_M = 0.20
+DASH_W, DASH_H = 1280, 720
+CAM_W, CAM_H = 900, 720
+PANEL_W = DASH_W - CAM_W
 
-# Camera tilt DOWN from horizontal, in degrees. Measure physically.
-CAMERA_PITCH_DEG = 20.0
+BG_DARK = (16, 17, 22)
+PANEL_BG = (22, 24, 30)
+TEXT_MAIN = (238, 240, 246)
+TEXT_MUTED = (140, 145, 160)
+COLOR_GREEN = (80, 220, 100)
+COLOR_YELLOW = (0, 200, 255)
+COLOR_BLUE = (90, 200, 255)
 
-# Approximate horizontal field of view; calibrate for accuracy.
-HFOV_DEG = 60.0
-
-# YOLO settings
-MODEL_PATH = "yolov8n.pt"
-CONFIDENCE = 0.40
-
-# Visual path region (this trapezoid is an image ROI, not
-# automatically detected free space or a real-world lane).
-HORIZON_RATIO = 0.45
-BOTTOM_WIDTH_RATIO = 0.90
-TOP_WIDTH_RATIO = 0.10
-
-# Distance and warning settings
-RED_DISTANCE_M = 0.5       # Red: object at or closer than 0.5 m
-ORANGE_DISTANCE_M = 1.0    # Orange: object farther than 0.5 m, up to 1.0 m
-MAX_DISTANCE_M = 2.0       # Ignore detections estimated beyond 2 m
-DISTANCE_MARKERS_M = [0.5, 1.0, 1.5, 2.0]
-MIN_DOWNWARD_ANGLE_DEG = 0.5
-
-WINDOW_NAME = "AURA AI Vision"
+WINDOW_NAME = "AURA | Face Recognition Simulation"
 
 
-def make_path_polygon(width, height):
-    """Create a visual trapezoid representing the candidate path region."""
-    center_x = width // 2
-    top_y = int(height * HORIZON_RATIO)
-    bottom_y = height - 1
-    bottom_half = int(width * BOTTOM_WIDTH_RATIO / 2)
-    top_half = int(width * TOP_WIDTH_RATIO / 2)
+def annotate_face(frame):
+    """Return the annotated frame, match result, and recognition status."""
+    box, face_crop = face_service.detect_face(frame)
+    if box is None:
+        cv2.putText(
+            frame, "No face detected", (24, 44),
+            cv2.FONT_HERSHEY_SIMPLEX, 0.75, COLOR_BLUE, 2, cv2.LINE_AA,
+        )
+        return frame, None, "NO FACE"
 
-    return np.array([
-        [center_x - bottom_half, bottom_y],
-        [center_x - top_half, top_y],
-        [center_x + top_half, top_y],
-        [center_x + bottom_half, bottom_y],
-    ], dtype=np.int32)
+    result = face_service.match(face_crop)
+    x, y, width, height = box
+    if result:
+        name = result["face"]["name"]
+        color = COLOR_GREEN
+        status = "RECOGNIZED"
+        label = "Recognized: {}".format(name)
+    else:
+        color = COLOR_YELLOW
+        status = "UNKNOWN"
+        label = "Unknown face"
 
-
-def estimate_ground_distance(pixel_y, image_height, focal_px):
-    """Estimate horizontal distance to a point assumed to touch a flat surface."""
-    cy = image_height / 2.0
-    image_ray_angle = math.atan((pixel_y - cy) / focal_px)
-    depression_angle = math.radians(CAMERA_PITCH_DEG) + image_ray_angle
-    angle_deg = math.degrees(depression_angle)
-
-    if angle_deg <= MIN_DOWNWARD_ANGLE_DEG or angle_deg >= 89.0:
-        return None
-
-    distance = CAMERA_HEIGHT_M / math.tan(depression_angle)
-    if not math.isfinite(distance) or distance <= 0:
-        return None
-    return distance
-
-
-def project_distance_to_y(distance_m, image_height, focal_px):
-    """Project a ground distance onto an image row using the same camera model."""
-    if distance_m <= 0:
-        return None
-
-    cy = image_height / 2.0
-    depression_angle = math.atan(CAMERA_HEIGHT_M / distance_m)
-    image_ray_angle = depression_angle - math.radians(CAMERA_PITCH_DEG)
-    pixel_y = cy + focal_px * math.tan(image_ray_angle)
-
-    if not math.isfinite(pixel_y):
-        return None
-    return int(round(pixel_y))
+    cv2.rectangle(frame, (x, y), (x + width, y + height), color, 3)
+    label_y = max(28, y - 12)
+    cv2.putText(
+        frame, label, (x, label_y),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.65, color, 2, cv2.LINE_AA,
+    )
+    return frame, result, status
 
 
-def draw_path_overlay(image, polygon, color):
-    overlay = image.copy()
-    cv2.fillPoly(overlay, [polygon], color)
-    image = cv2.addWeighted(overlay, 0.22, image, 0.78, 0)
-    cv2.polylines(image, [polygon], True, color, 2, cv2.LINE_AA)
-    return image
+def draw_side_panel(canvas, x0, width, height, face_result, status, fps, registered_faces):
+    cv2.rectangle(canvas, (x0, 0), (x0 + width, height), PANEL_BG, -1)
+    cv2.line(canvas, (x0, 0), (x0, height), (45, 50, 60), 1)
+    cv2.putText(
+        canvas, "FACE RECOGNITION", (x0 + 22, 38),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.62, TEXT_MAIN, 2, cv2.LINE_AA,
+    )
+    cv2.putText(
+        canvas, "{:.1f} FPS".format(fps), (x0 + width - 95, 70),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.48, TEXT_MUTED, 1, cv2.LINE_AA,
+    )
+
+    if face_result:
+        face = face_result["face"]
+        status_color = COLOR_GREEN
+        identity = face.get("name", "Unknown")
+        user_type = face.get("user_type") or "Registered face"
+        cv2.putText(
+            canvas, "IDENTITY", (x0 + 28, 132),
+            cv2.FONT_HERSHEY_SIMPLEX, 0.45, TEXT_MUTED, 1, cv2.LINE_AA,
+        )
+        cv2.putText(
+            canvas, identity, (x0 + 28, 174),
+            cv2.FONT_HERSHEY_SIMPLEX, 0.9, TEXT_MAIN, 2, cv2.LINE_AA,
+        )
+        cv2.putText(
+            canvas, user_type, (x0 + 28, 202),
+            cv2.FONT_HERSHEY_SIMPLEX, 0.5, TEXT_MUTED, 1, cv2.LINE_AA,
+        )
+    else:
+        status_color = COLOR_YELLOW if status == "UNKNOWN" else COLOR_BLUE
+        cv2.putText(
+            canvas, "IDENTITY", (x0 + 28, 132),
+            cv2.FONT_HERSHEY_SIMPLEX, 0.45, TEXT_MUTED, 1, cv2.LINE_AA,
+        )
+        identity = "Unknown face" if status == "UNKNOWN" else "Waiting for a face"
+        cv2.putText(
+            canvas, identity, (x0 + 28, 174),
+            cv2.FONT_HERSHEY_SIMPLEX, 0.72, TEXT_MAIN, 1, cv2.LINE_AA,
+        )
+
+    cv2.rectangle(canvas, (x0 + 20, 220), (x0 + width - 20, 260), status_color, -1)
+    cv2.putText(
+        canvas, status, (x0 + 34, 247),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.58, (10, 12, 15), 2, cv2.LINE_AA,
+    )
+
+    cv2.putText(
+        canvas, "REGISTERED FACES ({})".format(len(registered_faces)), (x0 + 22, 310),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.52, TEXT_MAIN, 1, cv2.LINE_AA,
+    )
+    if registered_faces:
+        for index, face in enumerate(registered_faces[:8]):
+            y = 350 + index * 36
+            cv2.circle(canvas, (x0 + 30, y - 5), 5, COLOR_GREEN, -1)
+            cv2.putText(
+                canvas, face.get("name", "Unnamed"), (x0 + 46, y),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.48, TEXT_MUTED, 1, cv2.LINE_AA,
+            )
+    else:
+        cv2.putText(
+            canvas, "No registered faces", (x0 + 28, 350),
+            cv2.FONT_HERSHEY_SIMPLEX, 0.48, TEXT_MUTED, 1, cv2.LINE_AA,
+        )
+
+    cv2.putText(
+        canvas, "Recognition uses registered AURA faces", (x0 + 22, height - 28),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.38, TEXT_MUTED, 1, cv2.LINE_AA,
+    )
+
+
+def create_sim_frame(width=CAM_W, height=CAM_H):
+    """Show an idle preview when a camera is unavailable."""
+    frame = np.full((height, width, 3), (35, 38, 45), dtype=np.uint8)
+    cv2.rectangle(frame, (0, int(height * 0.52)), (width, height), (55, 58, 65), -1)
+    cv2.putText(
+        frame, "CAMERA UNAVAILABLE", (30, 55),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (180, 190, 210), 2, cv2.LINE_AA,
+    )
+    cv2.putText(
+        frame, "Face recognition is idle", (30, 90),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.55, (140, 150, 165), 1, cv2.LINE_AA,
+    )
+    return frame
 
 
 def main():
-    print("Loading YOLO model...")
-    model = YOLO(MODEL_PATH)
-
+    registered_faces = face_service.list_faces()
     cap = cv2.VideoCapture(CAMERA_INDEX)
-    if not cap.isOpened():
-        print("ERROR: Camera not detected. Check CAMERA_INDEX or camera permissions.")
-        return
+    use_camera = cap.isOpened()
 
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_WIDTH)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT)
+    if not use_camera:
+        print("Camera not found; showing the idle recognition preview.")
+    else:
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, CAP_WIDTH)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, CAP_HEIGHT)
+        print("Camera opened.")
+
     cv2.namedWindow(WINDOW_NAME, cv2.WINDOW_NORMAL)
-    cv2.resizeWindow(WINDOW_NAME, FRAME_WIDTH, FRAME_HEIGHT)
+    cv2.resizeWindow(WINDOW_NAME, DASH_W, DASH_H)
 
     previous_time = time.time()
-    smoothed_fps = 0.0
-    print("AURA AI Vision started. Press Q or ESC to quit.")
+    fps = 0.0
+    print("Running face recognition. Press Q or ESC to quit.")
 
     try:
         while True:
-            ret, frame = cap.read()
-            if not ret:
-                print("ERROR: Could not read a frame from the camera.")
-                break
-
-            height, width = frame.shape[:2]
-            center_x = width // 2
-            focal_px = (width / 2.0) / math.tan(math.radians(HFOV_DEG) / 2.0)
-
-            results = model(frame, conf=CONFIDENCE, verbose=False)
-            result = results[0]
-            output = result.plot()
-
-            path_polygon = make_path_polygon(width, height)
-            polygon_float = path_polygon.astype(np.float32)
-            path_objects = []
-
-            if result.boxes is not None:
-                for box in result.boxes:
-                    x1, y1, x2, y2 = box.xyxy[0].tolist()
-                    class_id = int(box.cls[0])
-                    class_name = model.names[class_id]
-                    confidence = float(box.conf[0])
-
-                    # Approximate ground-contact point: bottom-centre of box.
-                    foot_x = (x1 + x2) / 2.0
-                    foot_y = y2
-                    inside_path = cv2.pointPolygonTest(
-                        polygon_float, (float(foot_x), float(foot_y)), False
-                    ) >= 0
-                    if not inside_path:
-                        continue
-
-                    distance_m = estimate_ground_distance(foot_y, height, focal_px)
-                    if distance_m is None or distance_m > MAX_DISTANCE_M:
-                        continue
-
-                    path_objects.append(
-                        (x1, y1, x2, y2, class_name, confidence, distance_m, foot_x, foot_y)
-                    )
-
-            closest_distance = min((item[6] for item in path_objects), default=None)
-            # Three distance-based warning levels:
-            # RED    : distance <= 0.5 m
-            # ORANGE : 0.5 m < distance <= 1.0 m
-            # GREEN  : distance > 1.0 m, or no detected object in the ROI
-            if closest_distance is None:
-                path_color = (0, 255, 0)
-                status_text = "GREEN - NO OBJECT DETECTED IN PATH"
-            elif closest_distance <= RED_DISTANCE_M:
-                path_color = (0, 0, 255)
-                status_text = f"RED - STOP! OBJECT AT {closest_distance:.2f} m"
-            elif closest_distance <= ORANGE_DISTANCE_M:
-                path_color = (0, 165, 255)
-                status_text = f"ORANGE - CAUTION! OBJECT AT {closest_distance:.2f} m"
-            else:
-                path_color = (0, 255, 0)
-                status_text = f"GREEN - OBJECT AT SAFE DISTANCE ({closest_distance:.2f} m)"
-
-            output = draw_path_overlay(output, path_polygon, path_color)
-
-            top_y = int(height * HORIZON_RATIO)
-            cv2.line(output, (center_x, height - 1), (center_x, top_y),
-                     (255, 255, 255), 1, cv2.LINE_AA)
-
-            # Draw distance rungs projected from the camera geometry.
-            for distance_m in DISTANCE_MARKERS_M:
-                marker_y = project_distance_to_y(distance_m, height, focal_px)
-                if marker_y is None or not (top_y < marker_y < height):
+            if use_camera:
+                ret, frame = cap.read()
+                if not ret:
+                    use_camera = False
                     continue
+                camera_frame = cv2.resize(frame, (CAM_W, CAM_H))
+                camera_frame, face_result, status = annotate_face(camera_frame)
+            else:
+                camera_frame = create_sim_frame()
+                face_result = None
+                status = "NO CAMERA"
 
-                fraction = (height - 1 - marker_y) / max(1.0, height - 1 - top_y)
-                bottom_half = width * BOTTOM_WIDTH_RATIO / 2.0
-                top_half = width * TOP_WIDTH_RATIO / 2.0
-                half_width = bottom_half + (top_half - bottom_half) * fraction
-                left_x = max(0, int(center_x - half_width))
-                right_x = min(width - 1, int(center_x + half_width))
+            cv2.rectangle(camera_frame, (12, 12), (370, 48), (18, 20, 26), -1)
+            cv2.putText(
+                camera_frame, "AURA  |  REGISTERED FACE RECOGNITION", (22, 37),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.50, TEXT_MAIN, 1, cv2.LINE_AA,
+            )
 
-                cv2.line(output, (left_x, marker_y), (right_x, marker_y),
-                         path_color, 1, cv2.LINE_AA)
-                cv2.putText(output, f"{distance_m:.1f}m",
-                            (min(width - 55, right_x + 5), marker_y - 4),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.45,
-                            (255, 255, 255), 1, cv2.LINE_AA)
-
-            # Highlight detections whose foot point is inside the path ROI.
-            for x1, y1, x2, y2, class_name, confidence, distance_m, foot_x, foot_y in path_objects:
-                if distance_m <= RED_DISTANCE_M:
-                    box_color = (0, 0, 255)
-                    warning = "STOP"
-                elif distance_m <= ORANGE_DISTANCE_M:
-                    box_color = (0, 165, 255)
-                    warning = "CAUTION"
-                else:
-                    box_color = (0, 255, 0)
-                    warning = "SAFE"
-
-                label = f"{class_name} {confidence:.2f} | {distance_m:.2f}m | {warning}"
-
-                cv2.rectangle(output, (int(x1), int(y1)), (int(x2), int(y2)), box_color, 2)
-                label_y = int(y1) - 10 if y1 > 25 else int(y1) + 22
-                cv2.putText(output, label, (int(x1), label_y),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.52,
-                            box_color, 2, cv2.LINE_AA)
-                cv2.circle(output, (int(foot_x), int(foot_y)), 4, (255, 255, 255), -1)
-
-            current_time = time.time()
-            delta = current_time - previous_time
-            previous_time = current_time
+            now = time.time()
+            delta = now - previous_time
+            previous_time = now
             if delta > 0:
                 instant_fps = 1.0 / delta
-                smoothed_fps = instant_fps if smoothed_fps == 0 else (
-                    0.9 * smoothed_fps + 0.1 * instant_fps
-                )
+                fps = 0.85 * fps + 0.15 * instant_fps if fps > 0 else instant_fps
 
-            cv2.putText(output, "AURA AI VISION - YOLOv8n", (10, 28),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2, cv2.LINE_AA)
-            cv2.putText(output, status_text, (10, 58),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.58, path_color, 2, cv2.LINE_AA)
-            cv2.putText(output,
-                        f"FPS: {smoothed_fps:.1f} | Objects in path: {len(path_objects)}",
-                        (10, 88), cv2.FONT_HERSHEY_SIMPLEX, 0.55,
-                        (255, 255, 255), 1, cv2.LINE_AA)
+            dashboard = np.full((DASH_H, DASH_W, 3), BG_DARK, dtype=np.uint8)
+            dashboard[:CAM_H, :CAM_W] = camera_frame
+            draw_side_panel(
+                dashboard, CAM_W, PANEL_W, DASH_H,
+                face_result, status, fps, registered_faces,
+            )
 
-            cv2.imshow(WINDOW_NAME, output)
+            cv2.imshow(WINDOW_NAME, dashboard)
             key = cv2.waitKey(1) & 0xFF
-            if key == ord("q") or key == 27:
+            if key in (ord("q"), 27):
                 break
-
     finally:
         cap.release()
         cv2.destroyAllWindows()
+        print("Closed.")
 
 
 if __name__ == "__main__":

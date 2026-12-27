@@ -20,7 +20,9 @@ external database required.
 - **Aura, the AI assistant** (`/assistant`) — a full-page chat, not a popup:
   - Plain conversation and scheduling via **Groq or Google Gemini** —
     switchable with the `AI_PROVIDER` setting in `.env` (see Setup below), no
-    code changes needed. A confirmation card lets you review/edit any task
+    code changes needed. Aura uses recent chat context for follow-up questions
+    and distinguishes explicit scheduling requests from casual mentions of
+    tasks or meetings. A confirmation card lets you review/edit any task
     before it's saved, so nothing is scheduled without your approval.
   - **`@name` tagging** — type `@` followed by a profile's name (autocomplete
     included) to instantly pull up that person's upcoming tasks. This is a
@@ -35,6 +37,12 @@ external database required.
     stdlib `wave` module).
   - **Voice output** — Aura can speak its replies aloud using the browser's
     built-in Web Speech API (toggle with the speaker icon).
+  - **Timed reminders** — when the assistant page is open, due reminders
+    appear in chat and are spoken aloud; optional desktop notifications can be
+    enabled with the bell button. Recurring reminders trigger once per
+    scheduled day, and can be marked done from the chat notice. Keep the
+    assistant page open for reminders to be checked; they are not delivered
+    while the browser is closed.
   - **Compact camera widget** — a small camera icon opens an inline panel to
     register a face or turn on recognition right from the chat; a recognized
     face is greeted by name and its pending tasks are read out as a normal
@@ -49,8 +57,9 @@ external database required.
     general chat, manually.
 - **Vision page** (`/vision`) — big-screen camera features, one shared
   webcam, only one mode active at a time:
-  - **Simulation** — `sim3u.py`'s YOLOv8 obstacle-distance overlay, streamed
-    into the browser (MJPEG) instead of a native window.
+  - **Simulation** — Aura's independent YOLOv8 obstacle-distance service,
+    streamed into the browser (MJPEG) instead of a native window. It also
+    labels detected people with registered names when face recognition matches.
   - **Register Face** — capture ~20 samples of a face over a few seconds and
     save it under a name, optionally linked to an existing profile.
   - **Recognize** — turns the camera on and greets anyone registered when
@@ -139,14 +148,14 @@ aura/
 ├── app.py                  # Flask routes / backend logic
 ├── requirements.txt
 ├── run.bat
-├── sim3u.py                 # standalone YOLOv8 obstacle-detection prototype (CLI)
-├── yolov8n.pt               # YOLOv8n weights used by sim3u.py / simulation_service.py
+├── sim3u.py                 # separate standalone registered-face recognition simulation (CLI)
+├── yolov8n.pt               # YOLOv8n weights used by the Aura obstacle simulation services
 ├── services/
 │   ├── json_database.py     # tiny JSON-file storage layer
 │   ├── ai_service.py        # chat/scheduling, backed by Groq or Google Gemini (AI_PROVIDER)
 │   ├── voice_service.py     # local Whisper speech-to-text
 │   ├── camera_service.py    # shared webcam + mode manager (one camera, one mode at a time)
-│   ├── simulation_service.py# per-frame obstacle-distance overlay (reuses sim3u.py helpers)
+│   ├── simulation_service.py# Aura's standalone-style reverse-camera simulation dashboard
 │   └── face_service.py      # Haar-cascade detection + LBPH face recognition
 ├── data/                   # auto-created JSON data + face sample images (gitignored)
 ├── templates/               # Jinja2 HTML templates

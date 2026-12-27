@@ -14,14 +14,27 @@ fall back to a friendly in-chat message - never a 500.
 
 import json
 import os
+import re
 
-from dotenv import load_dotenv
-from groq import Groq
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:          # python-dotenv not installed: keys must be real env vars
+    pass
 
-load_dotenv()
-
-SCHEDULE_KEYWORDS = (
-    "schedule", "remind", "reminder", "task", "appointment", "meeting", "book",
+SCHEDULE_ACTION_PATTERN = re.compile(
+    r"\b(?:schedule|book|create|add|set(?: up)?|make)\b", re.IGNORECASE
+)
+SCHEDULE_ITEM_PATTERN = re.compile(
+    r"\b(?:task|reminder|meeting|appointment|event)\b", re.IGNORECASE
+)
+REMIND_REQUEST_PATTERN = re.compile(
+    r"\bremind me\s+(?:to|about|of|on|at|tomorrow|today|next|every)\b",
+    re.IGNORECASE,
+)
+DIRECT_BOOKING_PATTERN = re.compile(
+    r"\b(?:schedule|book)\s+(?:a|an|the|my\s+)?[a-z][a-z'-]*\b",
+    re.IGNORECASE,
 )
 
 _groq_client = None
@@ -38,6 +51,7 @@ def _get_groq_client():
     if not api_key or api_key == "your_groq_api_key_here":
         raise RuntimeError("GROQ_API_KEY is not set. Add it to your .env file.")
     if _groq_client is None:
+        from groq import Groq    # lazy import: app still starts if groq isn't installed yet
         _groq_client = Groq(api_key=api_key)
     return _groq_client
 
@@ -75,14 +89,32 @@ def _groq_complete(system_prompt, user_messages, json_mode, temperature, max_tok
     client = _get_groq_client()
     messages = [{"role": "system", "content": system_prompt}] + user_messages
     kwargs = {"response_format": {"type": "json_object"}} if json_mode else {}
-    completion = client.chat.completions.create(
-        model=_groq_model(),
-        messages=messages,
-        temperature=temperature,
-        max_tokens=max_tokens,
-        **kwargs,
-    )
-    return completion.choices[0].message.content.strip()
+    model = _groq_model()
+    is_qwen = "qwen" in model.lower()
+
+    if is_qwen:
+        max_tokens = max(max_tokens, 800)      # Qwen "thinks" first and that counts against the limit
+
+    def _call(extra):
+        return client.chat.completions.create(
+            model=model,
+            messages=messages,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            **kwargs,
+            **extra,
+        )
+
+    try:
+        completion = _call({"reasoning_format": "hidden"} if is_qwen else {})
+    except Exception as exc:
+        if is_qwen and "reasoning" in str(exc).lower():
+            completion = _call({})
+        else:
+            raise
+
+    text = completion.choices[0].message.content or ""
+    return re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
 
 
 def _google_complete(system_prompt, user_messages, json_mode, temperature, max_tokens):
@@ -107,16 +139,18 @@ def _google_complete(system_prompt, user_messages, json_mode, temperature, max_t
         contents=contents,
         config=config,
     )
-    return response.text.strip()
+    return (response.text or "").strip()
 
 
 def detect_intent(message):
-    """Return "schedule" if the message looks like a scheduling request,
-    else "chat". Pure keyword check - no AI call, so it's instant and free."""
-    lowered = (message or "").lower()
-    for keyword in SCHEDULE_KEYWORDS:
-        if keyword in lowered:
-            return "schedule"
+    """Only treat an explicit scheduling request as a scheduling intent."""
+    text = message or ""
+    if REMIND_REQUEST_PATTERN.search(text):
+        return "schedule"
+    if SCHEDULE_ACTION_PATTERN.search(text) and SCHEDULE_ITEM_PATTERN.search(text):
+        return "schedule"
+    if DIRECT_BOOKING_PATTERN.search(text):
+        return "schedule"
     return "chat"
 
 
@@ -155,20 +189,38 @@ def extract_task_details(message, today_str):
     }
 
 
-CHAT_SYSTEM_PROMPT = """You are AURA, a friendly personal assistant inside a task/reminder app
-for Students, Adults, and Elderly users. Keep replies short (1-3 sentences) and warm.
-You cannot create tasks yourself in plain conversation - if the user wants something scheduled,
-tell them to mention a date/time and you'll prepare a confirmation card for them to approve."""
+CHAT_SYSTEM_PROMPT = """You are Aura, a warm, thoughtful assistant in a personal task and reminder app.
+Have a natural conversation: answer the user's actual question directly, use recent chat history to
+understand follow-ups and references, and avoid repeating yourself or sounding like a scripted help desk.
+Usually keep replies to a few clear sentences, but give more detail when the user asks for it. If an
+important detail is genuinely unclear, ask one focused follow-up question.
+
+Be honest about what you know. You can only look up schedules when the app explicitly supplies that
+information; do not invent tasks, profile details, or actions. Do not claim a reminder was saved.
+When the user explicitly asks to schedule something, the app will prepare a confirmation card for
+approval. If their request lacks a date, time, or person, explain briefly what is still needed.
+Mentioning a task, meeting, or reminder in ordinary conversation is not by itself a request to schedule it."""
 
 
 def chat_reply(message, history=None):
     """Plain conversational reply for non-scheduling messages."""
-    user_messages = []
-    for turn in (history or [])[-6:]:
-        role = "assistant" if turn.get("role") == "assistant" else "user"
+    prior_turns = history[-10:] if isinstance(history, list) else []
+    recent_messages = []
+    remaining_chars = 6000
+    for turn in reversed(prior_turns):
+        if not isinstance(turn, dict) or turn.get("role") not in ("user", "assistant"):
+            continue
         content = turn.get("content")
-        if content:
-            user_messages.append({"role": role, "content": content})
+        if not isinstance(content, str) or not content.strip():
+            continue
+        content = content.strip()[-1200:]
+        if len(content) > remaining_chars:
+            content = content[-remaining_chars:]
+        recent_messages.append({"role": turn["role"], "content": content})
+        remaining_chars -= len(content)
+        if remaining_chars <= 0:
+            break
+    user_messages = list(reversed(recent_messages))
     user_messages.append({"role": "user", "content": message})
 
-    return _complete(CHAT_SYSTEM_PROMPT, user_messages, temperature=0.6, max_tokens=200).strip()
+    return _complete(CHAT_SYSTEM_PROMPT, user_messages, temperature=0.7, max_tokens=300).strip()

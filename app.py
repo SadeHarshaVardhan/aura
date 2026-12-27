@@ -13,7 +13,7 @@ from datetime import datetime
 from dotenv import load_dotenv
 from flask import Flask, Response, flash, jsonify, redirect, render_template, request, url_for
 
-from services import ai_service, camera_service, face_service, voice_service
+from services import ai_service, camera_service, face_service, reminder_service, voice_service
 from services.json_database import JsonDatabase, JsonSettings
 
 load_dotenv()
@@ -667,19 +667,29 @@ def chat():
     message = (payload.get("message") or "").strip()
     history = payload.get("history") or []
     active_person = resolve_active_person(payload.get("active_user"))
+    speak_reply = bool(payload.get("speak"))
+
+    def respond_with(body):
+        if speak_reply and body.get("reply"):
+            try:
+                from services import esp32_speaker_service
+                esp32_speaker_service.speak_async(body["reply"])
+            except Exception:
+                pass
+        return jsonify(body)
 
     if not message:
-        return jsonify({"type": "message", "reply": "Say something and I'll take a look."})
+        return respond_with({"type": "message", "reply": "Say something and I'll take a look."})
 
     mentions = extract_mentions(message)
     if mentions:
         reply = "\n\n".join(format_person_schedule(m) for m in mentions)
-        return jsonify({"type": "message", "reply": reply})
+        return respond_with({"type": "message", "reply": reply})
 
     if is_schedule_query(message):
         if active_person:
-            return jsonify({"type": "message", "reply": format_person_schedule(active_person)})
-        return jsonify({"type": "message", "reply": format_today_schedule()})
+            return respond_with({"type": "message", "reply": format_person_schedule(active_person)})
+        return respond_with({"type": "message", "reply": format_today_schedule()})
 
     try:
         if ai_service.detect_intent(message) == "schedule":
@@ -691,7 +701,7 @@ def chat():
                     best_guess = "{}:{}".format(matches[0]["type"], matches[0]["id"])
                 elif not matches and active_person:
                     best_guess = "{}:{}".format(active_person["type"], active_person["id"])
-                return jsonify({
+                return respond_with({
                     "type": "confirm",
                     "reply": "Here's what I'll schedule - check the details and confirm:",
                     "task": {
@@ -704,9 +714,9 @@ def chat():
                     "user_matches": matches,
                 })
         reply = ai_service.chat_reply(message, history)
-        return jsonify({"type": "message", "reply": reply})
+        return respond_with({"type": "message", "reply": reply})
     except Exception:
-        return jsonify({
+        return respond_with({
             "type": "message",
             "reply": "Sorry, I couldn't reach the AI service. Check your AI_PROVIDER API key and network connection.",
         })
@@ -718,7 +728,14 @@ def chat_confirm():
     task, errors = create_task(payload)
     if errors:
         return jsonify({"success": False, "errors": errors})
-    return jsonify({"success": True, "reply": "Done! I've scheduled '{}'.".format(task["title"])})
+    reply = "Done! I've scheduled '{}'.".format(task["title"])
+    if payload.get("speak"):
+        try:
+            from services import esp32_speaker_service
+            esp32_speaker_service.speak_async(reply)
+        except Exception:
+            pass
+    return jsonify({"success": True, "reply": reply})
 
 
 @app.route("/chat/voice", methods=["POST"])
@@ -738,6 +755,49 @@ def chat_voice():
     if not text:
         return jsonify({"success": False, "error": "Didn't catch that - try again."})
     return jsonify({"success": True, "text": text})
+
+
+# ---------- reminders (alarms / popups) ----------
+
+@app.route("/reminders/upcoming", methods=["GET"])
+def reminders_upcoming():
+    """Return only today's reminders whose scheduled time has arrived."""
+    users_by_key = {
+        (user_type, user["id"]): user
+        for user_type, users in all_users_grouped().items()
+        for user in users
+    }
+    due = reminder_service.due_reminders(tasks_db.all(), users_by_key, now())
+    for reminder in due:
+        if reminder["is_recurring"]:
+            reminder["repeat_label"] = repeat_label({"repeat_days": reminder["repeat_days"]})
+    return jsonify({"reminders": due})
+
+
+@app.route("/reminders/dismiss/<reminder_id>", methods=["POST"])
+def reminders_dismiss(reminder_id):
+    """Mark a due reminder's current occurrence as completed."""
+    task = tasks_db.get(reminder_id)
+    if not task:
+        return jsonify({"success": False, "error": "Reminder not found."}), 404
+
+    user = find_user(task.get("user_type"), task.get("user_id"))
+    users_by_key = {(task.get("user_type"), task.get("user_id")): user} if user else {}
+    if not reminder_service.due_reminders([task], users_by_key, now()):
+        return jsonify({"success": False, "error": "Reminder is not due."}), 409
+
+    if is_recurring(task):
+        dates = list(task.get("completed_dates") or [])
+        today = today_str()
+        if today not in dates:
+            dates.append(today)
+        tasks_db.update(reminder_id, {"completed_dates": dates})
+    else:
+        tasks_db.update(reminder_id, {"completed": True})
+
+    log_activity(task.get("user_type"), task.get("user_id"),
+                 "Reminder dismissed: {}".format(task.get("title")))
+    return jsonify({"success": True})
 
 
 @app.route("/assistant")
