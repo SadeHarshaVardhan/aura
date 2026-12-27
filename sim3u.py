@@ -57,6 +57,22 @@ def annotate_face(frame):
     return frame, result, status
 
 
+def fit_frame(frame, width, height):
+    """Resize a camera frame without changing its aspect ratio."""
+    source_height, source_width = frame.shape[:2]
+    scale = min(width / float(source_width), height / float(source_height))
+    fitted_width = max(1, int(round(source_width * scale)))
+    fitted_height = max(1, int(round(source_height * scale)))
+    interpolation = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_LINEAR
+    resized = cv2.resize(frame, (fitted_width, fitted_height), interpolation=interpolation)
+
+    fitted = np.full((height, width, 3), BG_DARK, dtype=frame.dtype)
+    left = (width - fitted_width) // 2
+    top = (height - fitted_height) // 2
+    fitted[top:top + fitted_height, left:left + fitted_width] = resized
+    return fitted
+
+
 def draw_side_panel(canvas, x0, width, height, face_result, status, fps, registered_faces):
     cv2.rectangle(canvas, (x0, 0), (x0 + width, height), PANEL_BG, -1)
     cv2.line(canvas, (x0, 0), (x0, height), (45, 50, 60), 1)
@@ -92,7 +108,12 @@ def draw_side_panel(canvas, x0, width, height, face_result, status, fps, registe
             canvas, "IDENTITY", (x0 + 28, 132),
             cv2.FONT_HERSHEY_SIMPLEX, 0.45, TEXT_MUTED, 1, cv2.LINE_AA,
         )
-        identity = "Unknown face" if status == "UNKNOWN" else "Waiting for a face"
+        if status == "UNKNOWN":
+            identity = "Unknown face"
+        elif status == "NO CAMERA":
+            identity = "Camera unavailable"
+        else:
+            identity = "Waiting for a face"
         cv2.putText(
             canvas, identity, (x0 + 28, 174),
             cv2.FONT_HERSHEY_SIMPLEX, 0.72, TEXT_MAIN, 1, cv2.LINE_AA,
@@ -169,8 +190,8 @@ def main():
                 if not ret:
                     use_camera = False
                     continue
-                camera_frame = cv2.resize(frame, (CAM_W, CAM_H))
-                camera_frame, face_result, status = annotate_face(camera_frame)
+                camera_frame, face_result, status = annotate_face(frame)
+                camera_frame = fit_frame(camera_frame, CAM_W, CAM_H)
             else:
                 camera_frame = create_sim_frame()
                 face_result = None

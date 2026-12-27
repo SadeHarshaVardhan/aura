@@ -40,6 +40,22 @@ class Sim3uFaceRecognitionTests(unittest.TestCase):
         self.assertEqual(status, "NO FACE")
         match.assert_not_called()
 
+    def test_camera_view_preserves_source_aspect_ratio_with_letterboxing(self):
+        source = np.full((720, 1280, 3), 255, dtype=np.uint8)
+
+        fitted = sim3u.fit_frame(source, 900, 720)
+
+        self.assertEqual(fitted.shape, (720, 900, 3))
+        self.assertTrue(np.all(fitted[0:100] == sim3u.BG_DARK))
+        self.assertTrue(np.all(fitted[200:520] == 255))
+
+    def test_camera_view_fills_matching_aspect_ratio_target(self):
+        source = np.full((480, 640, 3), 255, dtype=np.uint8)
+
+        fitted = sim3u.fit_frame(source, 900, 675)
+
+        self.assertTrue(np.all(fitted == 255))
+
 
 if __name__ == "__main__":
     unittest.main()
