@@ -40,12 +40,15 @@ MIN_FACE_SIZE = (80, 80)
 CONFIDENCE_THRESHOLD = 75.0  # LBPH distance; lower = better match.
 MIN_SAMPLES_TO_REGISTER = 3
 MAX_CAPTURE_SAMPLES = 20
+TRAINING_REFRESH_INTERVAL_S = 1.0
 
 _cascade = None
 _faces_db = None
 _recognizer = None
 _label_to_face = {}
 _trained = False
+_training_signature = None
+_last_training_check = 0.0
 
 
 def _get_cascade():
@@ -127,21 +130,50 @@ def _load_training_data():
     return images, labels, label_to_face
 
 
+def _registration_signature():
+    faces = _get_db().all()
+    database_stat = os.stat(FACES_DB_PATH)
+    sample_files = []
+    for face in faces:
+        folder = _sample_dir(face["id"])
+        if not os.path.isdir(folder):
+            entries = ()
+        else:
+            file_entries = []
+            for filename in sorted(os.listdir(folder)):
+                path = os.path.join(folder, filename)
+                if os.path.isfile(path):
+                    file_stat = os.stat(path)
+                    file_entries.append((filename, file_stat.st_mtime_ns, file_stat.st_size))
+            entries = tuple(file_entries)
+        sample_files.append((face["id"], entries))
+    return database_stat.st_mtime_ns, database_stat.st_size, tuple(sample_files)
+
+
 def _ensure_trained():
-    global _recognizer, _label_to_face, _trained
-    if _trained:
+    global _recognizer, _label_to_face, _trained, _training_signature, _last_training_check
+    now = time.monotonic()
+    if _trained and now - _last_training_check < TRAINING_REFRESH_INTERVAL_S:
         return
     if not hasattr(cv2, "face"):
         raise RuntimeError(
             "cv2.face is missing. On the Pi install OpenCV with the contrib modules: "
             "pip3 install --break-system-packages opencv-contrib-python"
         )
+    signature = _registration_signature()
+    _last_training_check = now
+    if _trained and signature == _training_signature:
+        return
+
     images, labels, label_to_face = _load_training_data()
-    _label_to_face = label_to_face
-    _recognizer = None
+    recognizer = None
     if images:
-        _recognizer = cv2.face.LBPHFaceRecognizer_create()
-        _recognizer.train(images, np.array(labels))
+        recognizer = cv2.face.LBPHFaceRecognizer_create()
+        recognizer.train(images, np.array(labels))
+
+    _recognizer = recognizer
+    _label_to_face = label_to_face
+    _training_signature = signature
     _trained = True
 
 
@@ -190,13 +222,14 @@ def list_faces():
     return _get_db().all()
 
 
-def match(crop):
-    """Nearest registered face under CONFIDENCE_THRESHOLD, or None."""
+def match(crop, confidence_threshold=None):
+    """Return a registered-face match under the default or supplied threshold."""
     _ensure_trained()
     if _recognizer is None:
         return None
     label, confidence = _recognizer.predict(crop)
-    if confidence > CONFIDENCE_THRESHOLD:
+    threshold = CONFIDENCE_THRESHOLD if confidence_threshold is None else confidence_threshold
+    if confidence > threshold:
         return None
     face = _label_to_face.get(label)
     if face is None:

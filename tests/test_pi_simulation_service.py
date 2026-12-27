@@ -62,7 +62,10 @@ class PiSimulationFaceRecognitionTests(unittest.TestCase):
             person_crop, (320, 400), interpolation=self.service.cv2.INTER_CUBIC
         )
         face_service.detect_face.assert_called_once_with("enlarged-person-crop")
-        face_service.match.assert_called_once_with("face-crop")
+        face_service.match.assert_called_once_with(
+            "face-crop",
+            confidence_threshold=self.service.FACE_CONFIDENCE_THRESHOLD,
+        )
 
     def test_detected_but_unmatched_face_is_labeled_unknown(self):
         face_service = Mock()
@@ -93,7 +96,10 @@ class PiSimulationFaceRecognitionTests(unittest.TestCase):
         self.assertEqual(result["face"]["name"], "Harsha")
         self.assertEqual(status, "FACE: Harsha")
         face_service.detect_face.assert_called_once_with("camera-frame")
-        face_service.match.assert_called_once_with("normalized-crop")
+        face_service.match.assert_called_once_with(
+            "normalized-crop",
+            confidence_threshold=self.service.FACE_CONFIDENCE_THRESHOLD,
+        )
 
     def test_service_owns_its_model_path_and_geometry_instead_of_importing_sim3u(self):
         project_root = Path(__file__).resolve().parents[1] / "esp32_speaker_app"

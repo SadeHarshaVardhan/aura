@@ -167,13 +167,14 @@ def list_faces():
     return _get_db().all()
 
 
-def match(crop):
-    """Nearest registered face under CONFIDENCE_THRESHOLD, or None."""
+def match(crop, confidence_threshold=None):
+    """Return a registered-face match under the default or supplied threshold."""
     _ensure_trained()
     if _recognizer is None:
         return None
     label, confidence = _recognizer.predict(crop)
-    if confidence > CONFIDENCE_THRESHOLD:
+    threshold = CONFIDENCE_THRESHOLD if confidence_threshold is None else confidence_threshold
+    if confidence > threshold:
         return None
     face = _label_to_face.get(label)
     if face is None:

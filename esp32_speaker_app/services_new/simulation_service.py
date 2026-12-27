@@ -13,6 +13,7 @@ Environment variables:
   AURA_SIM_SKIP    run YOLO every N frames    (default 3)
   AURA_SIM_WIDTH   max processing width in px (default 640)
   AURA_SIM_MODEL   path to a model, e.g. yolov8n_ncnn_model (default: yolov8n.pt)
+  AURA_SIM_FACE_CONFIDENCE_THRESHOLD  LBPH match distance (default 90)
   AURA_SIM_DEBUG   set to 1 to print per-frame time in ms
 """
 
@@ -34,6 +35,9 @@ CAMERA_HEIGHT_M = 0.35
 CAMERA_PITCH_DEG = 12.0
 HFOV_DEG = 70.0
 CONFIDENCE = 0.40
+FACE_CONFIDENCE_THRESHOLD = float(
+    os.environ.get("AURA_SIM_FACE_CONFIDENCE_THRESHOLD", "90.0")
+)
 HORIZON_RATIO = 0.38
 BOTTOM_WIDTH_RATIO = 0.92
 TOP_WIDTH_RATIO = 0.22
@@ -304,7 +308,9 @@ def _detect_registered_face(frame):
     if face_box is None:
         return None, None, "FACE: NO FACE"
 
-    result = face_service.match(face_crop)
+    result = face_service.match(
+        face_crop, confidence_threshold=FACE_CONFIDENCE_THRESHOLD
+    )
     if result:
         return face_box, result, "FACE: {}".format(result["face"]["name"])
     return face_box, None, "FACE: UNKNOWN"
@@ -358,7 +364,9 @@ def _recognize_person(frame, x1, y1, x2, y2):
         _face_recognition_error_logged = False
         if box is None:
             return None
-        result = face_service.match(face_crop)
+        result = face_service.match(
+            face_crop, confidence_threshold=FACE_CONFIDENCE_THRESHOLD
+        )
     except Exception as exc:
         if not _face_recognition_error_logged:
             print("[simulation_service] face recognition failed:", exc)

@@ -82,7 +82,10 @@ class SimulationServiceGeometryTests(unittest.TestCase):
         face_service.detect_face.assert_called_once_with(
             ("person-region", (slice(5, 80), slice(0, 200)))
         )
-        face_service.match.assert_called_once_with("face-crop")
+        face_service.match.assert_called_once_with(
+            "face-crop",
+            confidence_threshold=self.service.FACE_CONFIDENCE_THRESHOLD,
+        )
 
     def test_person_without_a_face_does_not_call_match(self):
         face_service = Mock()
@@ -112,7 +115,10 @@ class SimulationServiceGeometryTests(unittest.TestCase):
         self.assertEqual(result["face"]["name"], "Harsha")
         self.assertEqual(status, "FACE: Harsha")
         face_service.detect_face.assert_called_once_with("camera-frame")
-        face_service.match.assert_called_once_with("normalized-crop")
+        face_service.match.assert_called_once_with(
+            "normalized-crop",
+            confidence_threshold=self.service.FACE_CONFIDENCE_THRESHOLD,
+        )
 
     def test_process_frame_returns_the_dashboard_stream_contract(self):
         service = self.service
