@@ -81,6 +81,20 @@ class PiSimulationFaceRecognitionTests(unittest.TestCase):
         self.assertEqual(name, "Unknown")
         self.service.cv2.resize.assert_not_called()
 
+    def test_registered_face_detection_uses_face_service_weights(self):
+        face_service = Mock()
+        face_service.detect_face.return_value = ((10, 20, 40, 50), "normalized-crop")
+        face_service.match.return_value = {"face": {"name": "Harsha"}}
+
+        with patch.object(self.service, "_get_face_service", return_value=face_service):
+            box, result, status = self.service._detect_registered_face("camera-frame")
+
+        self.assertEqual(box, (10, 20, 40, 50))
+        self.assertEqual(result["face"]["name"], "Harsha")
+        self.assertEqual(status, "FACE: Harsha")
+        face_service.detect_face.assert_called_once_with("camera-frame")
+        face_service.match.assert_called_once_with("normalized-crop")
+
     def test_service_owns_its_model_path_and_geometry_instead_of_importing_sim3u(self):
         project_root = Path(__file__).resolve().parents[1] / "esp32_speaker_app"
 
@@ -121,7 +135,6 @@ class PiSimulationFaceRecognitionTests(unittest.TestCase):
         camera_display = SimpleNamespace(shape=(service.CAM_H, service.CAM_W, 3))
         camera_frame = SimpleNamespace(shape=(480, 640, 3))
         camera_frame.copy = Mock(return_value=camera_frame)
-        camera_frame.copy = Mock(return_value=camera_frame)
 
         class Polygon:
             def astype(self, _dtype):
@@ -140,6 +153,10 @@ class PiSimulationFaceRecognitionTests(unittest.TestCase):
         model = Mock(return_value=[SimpleNamespace(boxes=None)])
 
         with patch.object(service, "_get_model", return_value=model) as model_patch, \
+                patch.object(
+                    service, "_detect_registered_face",
+                    return_value=(None, None, "FACE: NO FACE"),
+                ), \
                 patch.object(service, "make_path_polygon", return_value=Polygon()), \
                 patch.object(service, "draw_classic_guidelines"), \
                 patch.object(service, "draw_side_panel") as draw_side_panel:
@@ -147,7 +164,7 @@ class PiSimulationFaceRecognitionTests(unittest.TestCase):
 
         model_patch.assert_called_once()
         self.assertIs(result, dashboard)
-        self.assertEqual(status, "GREEN - PATH CLEAR")
+        self.assertEqual(status, "GREEN - PATH CLEAR | FACE: NO FACE")
         draw_side_panel.assert_called_once()
 
 

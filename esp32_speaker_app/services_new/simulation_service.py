@@ -52,6 +52,7 @@ TEXT_MUTED = (140, 145, 160)
 COLOR_GREEN = (80, 220, 100)
 COLOR_YELLOW = (0, 200, 255)
 COLOR_RED = (50, 50, 240)
+COLOR_BLUE = (90, 200, 255)
 EGO_BLUE = (255, 160, 40)
 
 # Raspberry Pi: run YOLO on the CPU at a small size. Raise AURA_SIM_IMGSZ (e.g. 416 or 640)
@@ -286,11 +287,41 @@ def _get_face_service():
         try:
             from . import face_service
             _face_service = face_service
-        except Exception as exc:
+        except ImportError as exc:
             print("[simulation_service] face recognition unavailable:", exc)
             _face_service = False
             return None
     return _face_service
+
+
+def _detect_registered_face(frame):
+    """Detect and match a face using this app's registered face samples."""
+    face_service = _get_face_service()
+    if face_service is None:
+        return None, None, "FACE SERVICE UNAVAILABLE"
+
+    face_box, face_crop = face_service.detect_face(frame)
+    if face_box is None:
+        return None, None, "FACE: NO FACE"
+
+    result = face_service.match(face_crop)
+    if result:
+        return face_box, result, "FACE: {}".format(result["face"]["name"])
+    return face_box, None, "FACE: UNKNOWN"
+
+
+def _draw_registered_face(frame, face_box, result):
+    if face_box is None:
+        return
+
+    x, y, width, height = map(int, face_box)
+    color = COLOR_GREEN if result else COLOR_YELLOW
+    label = result["face"]["name"] if result else "Unknown face"
+    cv2.rectangle(frame, (x, y), (x + width, y + height), color, 2)
+    cv2.putText(
+        frame, label, (x, max(24, y - 8)),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.42, color, 1, cv2.LINE_AA,
+    )
 
 
 def _recognize_person(frame, x1, y1, x2, y2):
@@ -391,6 +422,7 @@ def process_frame(frame):
     detections = _last_dets
 
     output = frame.copy()
+    face_box, face_result, face_status = _detect_registered_face(frame)
 
     path_polygon = make_path_polygon(width, height)
     polygon_float = path_polygon.astype(np.float32)
@@ -455,7 +487,15 @@ def process_frame(frame):
 
         display_name = class_name
         if class_name == "person":
-            face_name = _recognize_person_cached(frame, x1, y1, x2, y2)
+            face_matches_person = (
+                face_box is not None
+                and x1 <= face_box[0] + face_box[2] / 2 <= x2
+                and y1 <= face_box[1] + face_box[3] / 2 <= y2
+            )
+            if face_matches_person:
+                face_name = face_result["face"]["name"] if face_result else "Unknown"
+            else:
+                face_name = _recognize_person_cached(frame, x1, y1, x2, y2)
             if face_name:
                 display_name = face_name
 
@@ -478,6 +518,19 @@ def process_frame(frame):
         output, "AURA  |  REVERSE-STYLE VISION", (10, 28),
         cv2.FONT_HERSHEY_SIMPLEX, 0.52, (235, 240, 250), 1, cv2.LINE_AA,
     )
+    _draw_registered_face(output, face_box, face_result)
+    if face_status == "FACE SERVICE UNAVAILABLE":
+        face_status_color = COLOR_RED
+    elif face_result:
+        face_status_color = COLOR_GREEN
+    elif face_box:
+        face_status_color = COLOR_YELLOW
+    else:
+        face_status_color = COLOR_BLUE
+    cv2.putText(
+        output, face_status, (10, 50), cv2.FONT_HERSHEY_SIMPLEX, 0.38,
+        face_status_color, 1, cv2.LINE_AA,
+    )
 
     path_objects = recognized_path_objects
     now = time.time()
@@ -495,4 +548,4 @@ def process_frame(frame):
     if DEBUG:
         print("[simulation_service] frame ms:", int((time.time() - t_start) * 1000))
 
-    return dashboard, status_text
+    return dashboard, "{} | {}".format(status_text, face_status)

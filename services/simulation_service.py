@@ -32,6 +32,7 @@ TEXT_MUTED = (140, 145, 160)
 COLOR_GREEN = (80, 220, 100)
 COLOR_YELLOW = (0, 200, 255)
 COLOR_RED = (50, 50, 240)
+COLOR_BLUE = (90, 200, 255)
 EGO_BLUE = (255, 160, 40)
 
 _model = None
@@ -247,11 +248,41 @@ def _get_face_service():
         try:
             from services import face_service
             _face_service = face_service
-        except Exception as exc:
+        except ImportError as exc:
             print("[simulation_service] face recognition unavailable:", exc)
             _face_service = False
             return None
     return _face_service
+
+
+def _detect_registered_face(frame):
+    """Detect and match a face using the same registered samples as Vision."""
+    face_service = _get_face_service()
+    if face_service is None:
+        return None, None, "FACE SERVICE UNAVAILABLE"
+
+    face_box, face_crop = face_service.detect_face(frame)
+    if face_box is None:
+        return None, None, "FACE: NO FACE"
+
+    result = face_service.match(face_crop)
+    if result:
+        return face_box, result, "FACE: {}".format(result["face"]["name"])
+    return face_box, None, "FACE: UNKNOWN"
+
+
+def _draw_registered_face(frame, face_box, result):
+    if face_box is None:
+        return
+
+    x, y, width, height = map(int, face_box)
+    color = COLOR_GREEN if result else COLOR_YELLOW
+    label = result["face"]["name"] if result else "Unknown face"
+    cv2.rectangle(frame, (x, y), (x + width, y + height), color, 2)
+    cv2.putText(
+        frame, label, (x, max(24, y - 8)),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.52, color, 2, cv2.LINE_AA,
+    )
 
 
 def _recognize_person(frame, x1, y1, x2, y2):
@@ -286,6 +317,7 @@ def process_frame(frame):
     camera_frame = cv2.resize(frame, (CAM_W, CAM_H))
     height, width = camera_frame.shape[:2]
     focal_px = (width / 2.0) / math.tan(math.radians(HFOV_DEG) / 2.0)
+    face_box, face_result, face_status = _detect_registered_face(camera_frame)
 
     result = model(camera_frame, conf=CONFIDENCE, verbose=False)[0]
     path_polygon = make_path_polygon(width, height)
@@ -352,7 +384,15 @@ def process_frame(frame):
 
         display_name = class_name
         if class_name == "person":
-            face_name = _recognize_person(camera_frame, x1, y1, x2, y2)
+            face_matches_person = (
+                face_box is not None
+                and x1 <= face_box[0] + face_box[2] / 2 <= x2
+                and y1 <= face_box[1] + face_box[3] / 2 <= y2
+            )
+            if face_matches_person:
+                face_name = face_result["face"]["name"] if face_result else "Unknown"
+            else:
+                face_name = _recognize_person(camera_frame, x1, y1, x2, y2)
             if face_name:
                 display_name = face_name
 
@@ -370,9 +410,22 @@ def process_frame(frame):
         cv2.circle(camera_frame, (int(foot_x), int(foot_y)), 4, (255, 255, 255), -1)
 
     path_objects = recognized_path_objects
+    _draw_registered_face(camera_frame, face_box, face_result)
     cv2.putText(
         camera_frame, "AURA  |  REVERSE-STYLE VISION", (18, 38),
         cv2.FONT_HERSHEY_SIMPLEX, 0.72, (235, 240, 250), 2, cv2.LINE_AA,
+    )
+    if face_status == "FACE SERVICE UNAVAILABLE":
+        face_status_color = COLOR_RED
+    elif face_result:
+        face_status_color = COLOR_GREEN
+    elif face_box:
+        face_status_color = COLOR_YELLOW
+    else:
+        face_status_color = COLOR_BLUE
+    cv2.putText(
+        camera_frame, face_status, (18, 66),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.48, face_status_color, 1, cv2.LINE_AA,
     )
 
     now = time.time()
@@ -386,4 +439,4 @@ def process_frame(frame):
     draw_side_panel(
         dashboard, CAM_W, MAP_W, DASH_H, path_objects, closest_distance, _smoothed_fps
     )
-    return dashboard, status_text
+    return dashboard, "{} | {}".format(status_text, face_status)

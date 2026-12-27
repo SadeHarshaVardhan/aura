@@ -57,9 +57,9 @@ external database required.
     general chat, manually.
 - **Vision page** (`/vision`) — big-screen camera features, one shared
   webcam, only one mode active at a time:
-  - **Simulation** — Aura's independent YOLOv8 obstacle-distance service,
-    streamed into the browser (MJPEG) instead of a native window. It also
-    labels detected people with registered names when face recognition matches.
+  - **Simulation** — Aura's YOLOv8 obstacle-distance service with independent
+    registered-face recognition, streamed into the browser (MJPEG) instead of
+    a native window.
   - **Register Face** — capture ~20 samples of a face over a few seconds and
     save it under a name, optionally linked to an existing profile.
   - **Recognize** — turns the camera on and greets anyone registered when
@@ -155,7 +155,7 @@ aura/
 │   ├── ai_service.py        # chat/scheduling, backed by Groq or Google Gemini (AI_PROVIDER)
 │   ├── voice_service.py     # local Whisper speech-to-text
 │   ├── camera_service.py    # shared webcam + mode manager (one camera, one mode at a time)
-│   ├── simulation_service.py# Aura's standalone-style reverse-camera simulation dashboard
+│   ├── simulation_service.py# Reverse-camera obstacle and registered-face simulation
 │   └── face_service.py      # Haar-cascade detection + LBPH face recognition
 ├── data/                   # auto-created JSON data + face sample images (gitignored)
 ├── templates/               # Jinja2 HTML templates
