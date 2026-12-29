@@ -36,6 +36,35 @@ DIRECT_BOOKING_PATTERN = re.compile(
     r"\b(?:schedule|book)\s+(?:a|an|the|my\s+)?[a-z][a-z'-]*\b",
     re.IGNORECASE,
 )
+ALARM_CREATE_PATTERN = re.compile(
+    r"\b(?:set|create|add|make|schedule)\s+(?:a\s+|an\s+)?(?:new\s+)?alarm\b|"
+    r"\bwake\s+(?:me|us)(?:\s+up)?\b",
+    re.IGNORECASE,
+)
+ALARM_NEGATION_PATTERN = re.compile(
+    r"\b(?:don't|do not|never)\s+(?:set|create|add|make|schedule)\b",
+    re.IGNORECASE,
+)
+REMINDER_CREATE_PATTERN = re.compile(
+    r"\b(?:set|create|add|make|schedule)\s+(?:a\s+|an\s+)?(?:new\s+)?reminder\b",
+    re.IGNORECASE,
+)
+ALARM_TIME_PATTERN = re.compile(
+    r"(?<!\d)(?P<hour>\d{1,2})(?::(?P<minute>[0-5]\d))?\s*(?P<ampm>a\.?m\.?|p\.?m\.?)?(?!\d)",
+    re.IGNORECASE,
+)
+ALARM_DAY_NAMES = {
+    "monday": 0, "mon": 0, "tuesday": 1, "tue": 1, "tues": 1,
+    "wednesday": 2, "wed": 2, "thursday": 3, "thu": 3, "thur": 3,
+    "thurs": 3, "friday": 4, "fri": 4, "saturday": 5, "sat": 5,
+    "sunday": 6, "sun": 6,
+}
+ASSESSMENT_REQUEST_PATTERN = re.compile(
+    r"\b(?:interactive\s+assessment|take\s+(?:a\s+)?quiz|start\s+(?:a\s+)?(?:quiz|assessment)|"
+    r"begin\s+(?:a\s+)?(?:quiz|assessment)|quiz\s+me|test\s+me(?:\s+on)?|"
+    r"choose\s+(?:a\s+)?quiz|do\s+(?:a\s+)?quiz|let['’]?s\s+(?:do|take)\s+(?:a\s+)?quiz)\b",
+    re.IGNORECASE,
+)
 
 _groq_client = None
 _google_client = None
@@ -152,6 +181,139 @@ def detect_intent(message):
     if DIRECT_BOOKING_PATTERN.search(text):
         return "schedule"
     return "chat"
+
+
+def detect_alarm_create_intent(message):
+    """Recognize alarm creation before task/reminder scheduling intent."""
+    text = message or ""
+    return bool(
+        ALARM_CREATE_PATTERN.search(text)
+        and not ALARM_NEGATION_PATTERN.search(text)
+        and not REMINDER_CREATE_PATTERN.search(text)
+        and not REMIND_REQUEST_PATTERN.search(text)
+    )
+
+
+def is_alarm_query(message):
+    """Recognize requests to inspect saved alarms, not create one."""
+    text = re.sub(r"[^a-z0-9' ]", " ", (message or "").lower())
+    has_alarm = re.search(r"\balarm(?:s)?\b", text)
+    asks_to_view = re.search(r"\b(?:what|which|when|show|list|view|check|see)\b", text)
+    first_person = re.search(r"\b(?:my|our)\s+alarms?\b", text)
+    return bool(has_alarm and (asks_to_view or first_person)) and not detect_alarm_create_intent(text)
+
+
+def extract_alarm_details(message):
+    """Extract an alarm time, repeat days, and a compact label without an AI call.
+
+    Alarm intent is deliberately parsed separately from task extraction so
+    ordinary task dates and recurring alarm weekdays cannot be confused.
+    """
+    text = (message or "").strip()
+    match = ALARM_TIME_PATTERN.search(text)
+    if not match:
+        return None
+    hour = int(match.group("hour"))
+    minute = int(match.group("minute") or 0)
+    ampm = (match.group("ampm") or "").lower().replace(".", "")
+    if ampm:
+        if not 1 <= hour <= 12:
+            return None
+        hour = (hour % 12) + (12 if ampm == "pm" else 0)
+    elif not 0 <= hour <= 23:
+        return None
+
+    lower = text.lower()
+    if re.search(r"\bweekdays?\b", lower):
+        repeat_days = [0, 1, 2, 3, 4]
+    elif re.search(r"\bweekends?\b", lower):
+        repeat_days = [5, 6]
+    else:
+        mentioned_days = [day for name, day in ALARM_DAY_NAMES.items()
+                          if re.search(r"\b{}\b".format(re.escape(name)), lower)]
+        repeat_days = sorted(set(mentioned_days)) if mentioned_days else list(range(7))
+
+    label_text = text[:match.start()] + " " + text[match.end():]
+    label_text = ALARM_CREATE_PATTERN.sub(" ", label_text)
+    label_text = re.sub(r"\bwake\s+(?:me|us)(?:\s+up)?\b", " ", label_text, flags=re.I)
+    label_text = re.sub(
+        r"\b(?:every\s+day|daily|weekdays?|weekends?|monday|mon|tuesday|tue|tues|"
+        r"wednesday|wed|thursday|thu|thur|thurs|friday|fri|saturday|sat|sunday|sun|"
+        r"tomorrow|today|morning|evening|night|please|at|for|on|every|called|named|label|to)\b",
+        " ", label_text, flags=re.I,
+    )
+    label_text = re.sub(r"[^a-zA-Z0-9 '\-]", " ", label_text)
+    label_text = re.sub(r"\s+", " ", label_text).strip(" -'")
+    label = label_text[:80].strip() or "Alarm"
+    return {"label": label, "time": "{:02d}:{:02d}".format(hour, minute),
+            "repeat_days": repeat_days}
+
+
+ASSESSMENT_SYSTEM_PROMPT = """Create a short multiple-choice learning assessment.
+Return only a JSON object with a `questions` array. Each question must have:
+`question` (one clear question), `options` (exactly four short strings),
+`answer_index` (integer from 0 through 3), and `explanation` (one short sentence).
+Use the requested topic and an accessible general level. Make questions distinct,
+factually sound, and unambiguous. Do not include markdown or any text outside JSON."""
+
+
+def generate_assessment_questions(topic, question_count=5):
+    """Generate and validate one-at-a-time assessment questions."""
+    topic = (topic or "").strip()
+    if not topic:
+        raise ValueError("Enter a subject or topic for the assessment.")
+    if not isinstance(question_count, int) or not 3 <= question_count <= 10:
+        raise ValueError("Choose between 3 and 10 questions.")
+
+    raw = _complete(
+        ASSESSMENT_SYSTEM_PROMPT,
+        [{"role": "user", "content": "Topic: {}\nQuestion count: {}".format(topic, question_count)}],
+        json_mode=True,
+        temperature=0.45,
+        max_tokens=min(1800, 300 * question_count),
+    )
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Aura couldn't format the assessment. Try again.") from exc
+
+    questions = data.get("questions") if isinstance(data, dict) else None
+    if not isinstance(questions, list) or len(questions) != question_count:
+        raise ValueError("Aura didn't return the requested number of questions. Try again.")
+    clean = []
+    for item in questions:
+        if not isinstance(item, dict):
+            raise ValueError("Aura returned an incomplete question. Try again.")
+        question = item.get("question")
+        options = item.get("options")
+        answer_index = item.get("answer_index")
+        explanation = item.get("explanation") or ""
+        if (not isinstance(question, str) or not question.strip()
+                or not isinstance(options, list) or len(options) != 4
+                or not all(isinstance(option, str) and option.strip() for option in options)
+                or not isinstance(answer_index, int) or not 0 <= answer_index < 4):
+            raise ValueError("Aura returned an incomplete question. Try again.")
+        clean.append({
+            "question": question.strip(),
+            "options": [option.strip() for option in options],
+            "answer_index": answer_index,
+            "explanation": str(explanation).strip(),
+        })
+    return clean
+
+
+def detect_assessment_request(message):
+    """Return True for explicit requests to enter interactive quiz mode."""
+    return bool(ASSESSMENT_REQUEST_PATTERN.search(message or ""))
+
+
+def extract_assessment_topic(message):
+    """Read an optional topic from phrases like 'quiz me on fractions'."""
+    match = re.search(r"\b(?:on|about|covering|in)\s+(.+?)\s*[?.!]*$", message or "", re.IGNORECASE)
+    if not match:
+        return ""
+    topic = re.sub(r"\s+please$", "", match.group(1).strip(), flags=re.IGNORECASE)
+    return topic[:120]
 
 
 EXTRACTION_SYSTEM_PROMPT = """You extract task/reminder details from a user's message.

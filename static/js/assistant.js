@@ -6,19 +6,60 @@ document.addEventListener("DOMContentLoaded", function () {
   const speakerToggle = document.getElementById("speakerToggle");
   const mentionDropdown = document.getElementById("mentionDropdown");
   const confirmTemplate = document.getElementById("chatConfirmTemplate");
+  const alarmConfirmTemplate = document.getElementById("alarmConfirmTemplate");
+  const assessmentSetupTemplate = document.getElementById("assessmentSetupTemplate");
   const notifyBtn = document.getElementById("notifyBtn");
+  const wakeWordToggle = document.getElementById("wakeWordToggle");
+  const wakeWordStatus = document.getElementById("wakeWordStatus");
+  const wakeVoicePrivacy = document.getElementById("wakeVoicePrivacy");
 
   if (!messages || !form) return;
 
   let allUsers = [];
   let speechEnabled = true;
   let activePerson = null; // { type, id, name } - set when a face is recognized
+  let verifiedPersonThisSession = false;
+  let verifiedUserKey = null;
+  let lastRecognizedThreadKey = null;
 
   const activePersonChip = document.getElementById("activePersonChip");
   const activePersonName = document.getElementById("activePersonName");
   const activePersonClear = document.getElementById("activePersonClear");
   const chatThreadSwitcher = document.getElementById("chatThreadSwitcher");
   const clearHistoryBtn = document.getElementById("clearHistoryBtn");
+  const assessmentBtn = document.getElementById("assessmentBtn");
+
+  const wakeVoice = window.AuraWakeVoice && window.AuraWakeVoice.create({
+    onStatus: function (state) {
+      const labels = {
+        off: "Listen for Aura", starting: "Starting mic…", listening: "Listening for Aura",
+        "awaiting-command": "Say your request", "permission-denied": "Microphone blocked",
+        error: "Microphone unavailable",
+      };
+      if (wakeWordStatus) wakeWordStatus.textContent = labels[state] || "Listen for Aura";
+      if (wakeWordToggle) {
+        wakeWordToggle.setAttribute("aria-pressed", String(Boolean(wakeVoice && wakeVoice.isEnabled())));
+        wakeWordToggle.classList.toggle("is-listening", Boolean(wakeVoice && wakeVoice.isEnabled()));
+      }
+      if (wakeVoicePrivacy) {
+        wakeVoicePrivacy.classList.toggle("d-none", !(wakeVoice && wakeVoice.isEnabled()));
+      }
+    },
+    onCommand: function (command) { submitMessage(command); },
+    onError: function (message) { addBubble("error", message); },
+  });
+
+  if (wakeWordToggle) {
+    wakeWordToggle.addEventListener("click", function () {
+      if (!wakeVoice) {
+        if (wakeWordStatus) wakeWordStatus.textContent = "Wake word unavailable";
+        addBubble("error", "Wake-word listening isn't supported by this browser. Use the mic button for push-to-talk.");
+        return;
+      }
+      if (wakeVoice.isEnabled()) wakeVoice.stop();
+      else wakeVoice.start();
+    });
+  }
 
   // ---------- reminder alarm (popup) ----------
   const NOTIFIED_REMINDERS_KEY = "aura_notified_reminders";
@@ -59,6 +100,10 @@ document.addEventListener("DOMContentLoaded", function () {
         reminderPollErrorShown = false;
         const reminders = data.reminders || [];
         reminders.forEach(function (rem) {
+          // Scheduled reminders can include personal details. Only announce
+          // them in chat after a face has been recognized in this session.
+          if (!verifiedPersonThisSession ||
+              rem.user_type + ":" + rem.user_id !== verifiedUserKey) return;
           if (notifiedReminderKeys.has(rem.occurrence_key)) return;
           showReminderAlarm(rem);
         });
@@ -127,7 +172,14 @@ document.addEventListener("DOMContentLoaded", function () {
   function addBubble(role, text) {
     const bubble = document.createElement("div");
     bubble.className = "chat-bubble " + (bubbleClasses[role] || "assistant");
-    bubble.textContent = text;
+    const content = document.createElement("span");
+    content.className = "chat-bubble-text";
+    content.textContent = text;
+    const timestamp = document.createElement("time");
+    timestamp.className = "chat-timestamp";
+    timestamp.dateTime = new Date().toISOString();
+    timestamp.textContent = new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit" }).format(new Date());
+    bubble.append(content, timestamp);
     messages.appendChild(bubble);
     messages.scrollTop = messages.scrollHeight;
     return bubble;
@@ -201,12 +253,12 @@ document.addEventListener("DOMContentLoaded", function () {
 
   function renderThread(key) {
     messages.innerHTML = "";
-    const welcome = document.createElement("div");
-    welcome.className = "chat-bubble assistant";
-    welcome.textContent = key === "general"
-      ? "Hi, I'm Aura. Ask me anything, ask me to schedule a reminder, or type @ followed by a name to see that person's upcoming tasks. You can also open the camera above to register a face or get greeted automatically."
-      : "Hi " + threadLabel(key) + ", picking up right where we left off.";
-    messages.appendChild(welcome);
+    if (key === "general" && threads[key].length === 0) {
+      const welcome = document.createElement("div");
+      welcome.className = "chat-bubble assistant";
+      welcome.textContent = "Hi, I'm Aura. Ask me anything, ask me to schedule a reminder, or type @ followed by a name to see that person's upcoming tasks. You can also open the camera above to register a face or get greeted automatically.";
+      messages.appendChild(welcome);
+    }
     threads[key].forEach(function (turn) {
       addBubble(turn.role === "assistant" ? "assistant" : "user", turn.content);
     });
@@ -234,15 +286,16 @@ document.addEventListener("DOMContentLoaded", function () {
     opts = opts || {};
     if (!threads[key]) threads[key] = [];
     const isChange = key !== activeThreadKey;
+    if (!isChange && !opts.forceRender) {
+      updateThreadSwitcherOptions();
+      return;
+    }
     activeThreadKey = key;
     history = threads[key];
     try {
       localStorage.setItem(ACTIVE_THREAD_STORAGE_KEY, activeThreadKey);
     } catch (e) {}
     renderThread(key);
-    if (isChange && opts.divider) {
-      addBubble("activity", "Switched to " + threadLabel(key) + "'s chat.");
-    }
     updateThreadSwitcherOptions();
   }
 
@@ -261,11 +314,22 @@ document.addEventListener("DOMContentLoaded", function () {
   }
 
   function setActivePerson(person) {
-    activateForKey(person.type + ":" + person.id, { divider: true });
+    verifiedPersonThisSession = true;
+    verifiedUserKey = person.type + ":" + person.id;
+    window.auraVerifiedPerson = true;
+    const key = person.type + ":" + person.id;
+    const shouldGreet = lastRecognizedThreadKey !== key;
+    lastRecognizedThreadKey = key;
+    activateForKey(key, { divider: false });
+    return shouldGreet;
   }
 
   function clearActivePerson() {
-    activateForKey("general", { divider: true });
+    verifiedPersonThisSession = false;
+    verifiedUserKey = null;
+    window.auraVerifiedPerson = false;
+    lastRecognizedThreadKey = null;
+    activateForKey("general", { divider: false });
   }
 
   if (activePersonClear) {
@@ -317,7 +381,17 @@ document.addEventListener("DOMContentLoaded", function () {
   function speak(text) {
     if (!speechEnabled || !text || !("speechSynthesis" in window)) return;
     window.speechSynthesis.cancel();
-    window.speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+    if (wakeVoice) wakeVoice.suspend();
+    const utterance = new SpeechSynthesisUtterance(text);
+    let resumed = false;
+    function resumeListening() {
+      if (resumed) return;
+      resumed = true;
+      if (wakeVoice) wakeVoice.resume();
+    }
+    utterance.onend = resumeListening;
+    utterance.onerror = resumeListening;
+    window.speechSynthesis.speak(utterance);
   }
 
   if (speakerToggle) {
@@ -446,23 +520,48 @@ document.addEventListener("DOMContentLoaded", function () {
     card.querySelector('[data-field="date"]').value = task.date || "";
     card.querySelector('[data-field="time"]').value = task.time || "";
 
-    const select = card.querySelector('[data-field="user_choice"]');
-    if (task.user_choice) select.value = task.user_choice;
+    const selectedUser = card.querySelector('[data-field="user_choice"]');
+    const personOptions = Array.from(card.querySelectorAll("[data-user-choice]"));
+    const choiceError = card.querySelector("[data-choice-error]");
+    const confirmButton = card.querySelector('[data-action="confirm"]');
+    confirmButton.disabled = personOptions.length === 0;
+
+    function selectPerson(value) {
+      selectedUser.value = value;
+      personOptions.forEach(function (option) {
+        const isSelected = option.dataset.value === value;
+        option.classList.toggle("selected", isSelected);
+        option.setAttribute("aria-pressed", String(isSelected));
+      });
+      if (choiceError) choiceError.classList.add("d-none");
+    }
+
+    personOptions.forEach(function (option) {
+      option.addEventListener("click", function () { selectPerson(option.dataset.value); });
+    });
+    if (task.user_choice) selectPerson(task.user_choice);
 
     card.querySelector('[data-action="cancel"]').addEventListener("click", function () {
       card.remove();
       addBubble("assistant", "Okay, cancelled.");
     });
 
-    card.querySelector('[data-action="confirm"]').addEventListener("click", function () {
+    confirmButton.addEventListener("click", function () {
+      if (!selectedUser.value) {
+        if (choiceError) choiceError.classList.remove("d-none");
+        const choiceGroup = card.querySelector(".person-choice-grid");
+        if (choiceGroup) choiceGroup.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        return;
+      }
       const payload = {
         title: card.querySelector('[data-field="title"]').value,
         description: card.querySelector('[data-field="description"]').value,
-        user_choice: select.value,
+        user_choice: selectedUser.value,
         date: card.querySelector('[data-field="date"]').value,
         time: card.querySelector('[data-field="time"]').value,
         speak: speechEnabled,
       };
+      confirmButton.disabled = true;
       fetch("/chat/confirm", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -475,16 +574,253 @@ document.addEventListener("DOMContentLoaded", function () {
             addBubble("assistant", data.reply);
             speak(data.reply);
           } else {
+            confirmButton.disabled = false;
             addBubble("assistant", "Couldn't save that: " + (data.errors || []).join(" "));
           }
         })
         .catch(function () {
+          confirmButton.disabled = false;
           addBubble("assistant", "Something went wrong saving that task.");
         });
     });
 
     messages.appendChild(card);
     messages.scrollTop = messages.scrollHeight;
+  }
+
+  function addAlarmConfirmCard(alarm) {
+    if (!alarmConfirmTemplate) return;
+    const card = alarmConfirmTemplate.content.firstElementChild.cloneNode(true);
+    card.querySelector('[data-field="label"]').value = alarm.label || "Alarm";
+    card.querySelector('[data-field="time"]').value = alarm.time || "";
+    const selectedDays = alarm.repeat_days || [0, 1, 2, 3, 4, 5, 6];
+    card.querySelectorAll('[data-field="repeat-day"]').forEach(function (input) {
+      input.checked = selectedDays.indexOf(Number(input.value)) >= 0;
+    });
+    card.querySelector('[data-action="cancel"]').addEventListener("click", function () {
+      card.remove();
+      addBubble("assistant", "Okay, cancelled.");
+    });
+    card.querySelector('[data-action="confirm"]').addEventListener("click", function () {
+      const repeatDays = Array.from(card.querySelectorAll('[data-field="repeat-day"]:checked'))
+        .map(function (input) { return Number(input.value); });
+      if (!repeatDays.length) {
+        addBubble("error", "Choose at least one day for this alarm.");
+        return;
+      }
+      const confirmButton = card.querySelector('[data-action="confirm"]');
+      confirmButton.disabled = true;
+      fetch("/chat/confirm-alarm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          label: card.querySelector('[data-field="label"]').value,
+          time: card.querySelector('[data-field="time"]').value,
+          repeat_days: repeatDays,
+          enabled: true,
+          speak: speechEnabled,
+        }),
+      }).then(function (response) { return response.json(); }).then(function (data) {
+        if (data.success) {
+          card.remove();
+          addBubble("assistant", data.reply);
+          speak(data.reply);
+          pushHistory({ role: "assistant", content: data.reply });
+        } else {
+          confirmButton.disabled = false;
+          addBubble("error", (data.errors || ["Couldn't save that alarm."]).join(" "));
+        }
+      }).catch(function () {
+        confirmButton.disabled = false;
+        addBubble("error", "Couldn't reach AURA to save that alarm.");
+      });
+    });
+    messages.appendChild(card);
+    messages.scrollTop = messages.scrollHeight;
+  }
+
+  function addAssessmentQuestionCard(assessmentId, topic, personName, question) {
+    const card = document.createElement("section");
+    card.className = "assessment-question-card";
+    const top = document.createElement("div");
+    top.className = "assessment-question-top";
+    const count = document.createElement("span");
+    count.className = "assessment-progress";
+    count.textContent = "Question " + question.number + " of " + question.total;
+    const topicLabel = document.createElement("span");
+    topicLabel.className = "assessment-topic-label";
+    topicLabel.textContent = topic;
+    top.append(count, topicLabel);
+    const prompt = document.createElement("h3");
+    prompt.className = "assessment-question-prompt";
+    prompt.textContent = question.question;
+    const options = document.createElement("div");
+    options.className = "assessment-answer-options";
+    let selected = null;
+    const answerButtons = question.options.map(function (text, index) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "assessment-answer-option";
+      button.setAttribute("aria-pressed", "false");
+      const key = document.createElement("span");
+      key.className = "assessment-option-key";
+      key.textContent = String.fromCharCode(65 + index);
+      const label = document.createElement("span");
+      label.className = "assessment-option-text";
+      label.textContent = text;
+      button.append(key, label);
+      button.addEventListener("click", function () {
+        selected = index;
+        answerButtons.forEach(function (other) {
+          const active = other === button;
+          other.classList.toggle("selected", active);
+          other.setAttribute("aria-pressed", String(active));
+        });
+        checkButton.disabled = false;
+      });
+      options.appendChild(button);
+      return button;
+    });
+
+    const feedback = document.createElement("div");
+    feedback.className = "assessment-feedback d-none";
+    const checkButton = document.createElement("button");
+    checkButton.type = "button";
+    checkButton.className = "btn btn-sm btn-accent";
+    checkButton.textContent = "Check answer";
+    checkButton.disabled = true;
+    const actionRow = document.createElement("div");
+    actionRow.className = "assessment-action-row";
+    actionRow.appendChild(checkButton);
+    card.append(top, prompt, options, feedback, actionRow);
+
+    checkButton.addEventListener("click", function () {
+      if (selected === null) return;
+      checkButton.disabled = true;
+      fetch("/assessments/" + encodeURIComponent(assessmentId) + "/answer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ index: question.index, selected: selected }),
+      }).then(function (response) { return response.json(); }).then(function (data) {
+        if (!data.success) throw new Error(data.error || "Couldn't check that answer.");
+        answerButtons.forEach(function (button, index) {
+          button.disabled = true;
+          if (index === data.correct_option) button.classList.add("answer-correct");
+          else if (index === selected && !data.correct) button.classList.add("answer-incorrect");
+        });
+        feedback.classList.remove("d-none");
+        feedback.classList.toggle("is-correct", data.correct);
+        feedback.classList.toggle("is-incorrect", !data.correct);
+        const result = document.createElement("strong");
+        result.textContent = data.correct ? "Correct" : "Not quite";
+        const explanation = document.createElement("span");
+        explanation.textContent = data.explanation || "The highlighted option is the correct answer.";
+        feedback.append(result, explanation);
+        actionRow.removeChild(checkButton);
+        if (data.complete) {
+          const finish = document.createElement("span");
+          finish.className = "assessment-final-score";
+          finish.textContent = "Finished · " + data.score + " / " + data.total + " correct";
+          actionRow.appendChild(finish);
+          const summary = "Assessment complete for " + personName + ": " + data.score + " out of " + data.total + " correct on " + topic + ".";
+          pushHistory({ role: "assistant", content: summary });
+        } else {
+          const next = document.createElement("button");
+          next.type = "button";
+          next.className = "btn btn-sm btn-accent";
+          next.textContent = "Next question";
+          next.addEventListener("click", function () {
+            next.disabled = true;
+            addAssessmentQuestionCard(assessmentId, topic, personName, data.next_question);
+          });
+          actionRow.appendChild(next);
+        }
+        messages.scrollTop = messages.scrollHeight;
+      }).catch(function (error) {
+        checkButton.disabled = false;
+        addBubble("error", error.message || "Couldn't check that answer.");
+      });
+    });
+
+    messages.appendChild(card);
+    messages.scrollTop = messages.scrollHeight;
+  }
+
+  function addAssessmentSetupCard(prefill) {
+    if (!assessmentSetupTemplate) return;
+    prefill = prefill || {};
+    const card = assessmentSetupTemplate.content.firstElementChild.cloneNode(true);
+    const selectedUser = card.querySelector('[data-field="user_choice"]');
+    const personOptions = Array.from(card.querySelectorAll("[data-user-choice]"));
+    const choiceError = card.querySelector("[data-choice-error]");
+    const assessmentError = card.querySelector("[data-assessment-error]");
+    const startButton = card.querySelector('[data-action="start"]');
+    startButton.disabled = personOptions.length === 0;
+
+    function selectPerson(value) {
+      selectedUser.value = value;
+      personOptions.forEach(function (option) {
+        const isSelected = option.dataset.value === value;
+        option.classList.toggle("selected", isSelected);
+        option.setAttribute("aria-pressed", String(isSelected));
+      });
+      if (choiceError) choiceError.classList.add("d-none");
+    }
+
+    personOptions.forEach(function (option) {
+      option.addEventListener("click", function () { selectPerson(option.dataset.value); });
+    });
+    if (prefill.user_choice) selectPerson(prefill.user_choice);
+    else if (activePerson) selectPerson(activePerson.type + ":" + activePerson.id);
+    const topicInput = card.querySelector('[data-field="topic"]');
+    topicInput.value = prefill.topic || "";
+
+    card.querySelector('[data-action="cancel"]').addEventListener("click", function () { card.remove(); });
+    startButton.addEventListener("click", function () {
+      const topic = topicInput.value.trim();
+      if (!selectedUser.value) {
+        if (choiceError) choiceError.classList.remove("d-none");
+        return;
+      }
+      if (!topic) {
+        assessmentError.textContent = "Enter a subject or topic first.";
+        assessmentError.classList.remove("d-none");
+        topicInput.focus();
+        return;
+      }
+      assessmentError.classList.add("d-none");
+      startButton.disabled = true;
+      startButton.textContent = "Creating questions…";
+      fetch("/assessments/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          user_choice: selectedUser.value,
+          topic: topic,
+          question_count: Number(card.querySelector('[data-field="question_count"]').value),
+        }),
+      }).then(function (response) { return response.json(); }).then(function (data) {
+        if (!data.success) throw new Error(data.error || "Couldn't start the assessment.");
+        card.remove();
+        const intro = "Let's do a " + data.question.total + "-question assessment on " + data.topic + ", " + data.person_name + ". Choose an answer for each question.";
+        addBubble("assistant", intro);
+        pushHistory({ role: "assistant", content: intro });
+        addAssessmentQuestionCard(data.assessment_id, data.topic, data.person_name, data.question);
+      }).catch(function (error) {
+        assessmentError.textContent = error.message || "Couldn't start the assessment.";
+        assessmentError.classList.remove("d-none");
+        startButton.disabled = false;
+        startButton.textContent = "Start assessment";
+      });
+    });
+
+    messages.appendChild(card);
+    messages.scrollTop = messages.scrollHeight;
+    if (topicInput) topicInput.focus();
+  }
+
+  if (assessmentBtn) {
+    assessmentBtn.addEventListener("click", addAssessmentSetupCard);
   }
 
   // ---------- send a message ----------
@@ -516,6 +852,10 @@ document.addEventListener("DOMContentLoaded", function () {
         pushHistory({ role: "assistant", content: data.reply });
         if (data.type === "confirm" && data.task) {
           addConfirmCard(data.task);
+        } else if (data.type === "alarm_confirm" && data.alarm) {
+          addAlarmConfirmCard(data.alarm);
+        } else if (data.type === "assessment_setup") {
+          addAssessmentSetupCard(data.assessment || {});
         }
       })
       .catch(function () {
@@ -576,20 +916,25 @@ document.addEventListener("DOMContentLoaded", function () {
       .then(function (data) {
         thinking.remove();
         if (data.success && data.text) {
+          if (wakeVoice) wakeVoice.resume();
           submitMessage(data.text);
         } else {
           addBubble("error", data.error || "Didn't catch that - try again.");
+          if (wakeVoice) wakeVoice.resume();
         }
       })
       .catch(function () {
         thinking.remove();
         addBubble("error", "Couldn't reach the voice service.");
+        if (wakeVoice) wakeVoice.resume();
       });
   }
 
   function startRecording() {
+    if (wakeVoice && wakeVoice.isEnabled()) wakeVoice.suspend();
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       addBubble("error", "Microphone access isn't supported in this browser.");
+      if (wakeVoice) wakeVoice.resume();
       return;
     }
     navigator.mediaDevices
@@ -610,6 +955,7 @@ document.addEventListener("DOMContentLoaded", function () {
       })
       .catch(function () {
         addBubble("error", "Couldn't access the microphone.");
+        if (wakeVoice) wakeVoice.resume();
       });
   }
 
@@ -633,7 +979,10 @@ document.addEventListener("DOMContentLoaded", function () {
     const sampleRate = audioCtx.sampleRate;
     audioCtx.close();
 
-    if (merged.length < sampleRate * 0.2) return;
+    if (merged.length < sampleRate * 0.2) {
+      if (wakeVoice) wakeVoice.resume();
+      return;
+    }
 
     sendVoiceBlob(encodeWav(merged, sampleRate));
   }
@@ -735,16 +1084,20 @@ document.addEventListener("DOMContentLoaded", function () {
         .then(function (res) { return res.json(); })
         .then(function (data) {
           if (!data.active || !data.event) return;
-          const text = data.event.greeting + (data.event.schedule_text ? "\n\n" + data.event.schedule_text : "");
-          // Switch chat threads BEFORE adding the greeting bubble, so the
-          // greeting lands in the newly-recognized person's own thread
-          // instead of whichever thread was active a moment ago.
+          let shouldGreet = true;
           if (data.event.user_type && data.event.user_id) {
-            setActivePerson({ type: data.event.user_type, id: data.event.user_id, name: data.event.name });
+            shouldGreet = setActivePerson({
+              type: data.event.user_type, id: data.event.user_id, name: data.event.name,
+            });
           }
+          if (!shouldGreet) return;
+          const text = data.event.greeting;
           addBubble("assistant", text);
-          pushHistory({ role: "assistant", content: text });
-          speak(data.event.greeting);
+          if (activePerson) {
+            pushHistory({ role: "assistant", content: text });
+          }
+          const spokenSchedule = (data.event.schedule_text || "").replace(/\n+/g, ". ");
+          speak(data.event.greeting + (spokenSchedule ? " " + spokenSchedule : ""));
         })
         .catch(function () {});
     }
@@ -848,5 +1201,12 @@ document.addEventListener("DOMContentLoaded", function () {
       fetch(stopUrl, { method: "POST" }).catch(function () {});
       resetCamUI();
     });
+  }
+
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("recognize") === "1" && camToggle && camStartBtn) {
+    camToggle.click();
+    camStartBtn.click();
+    window.history.replaceState({}, "", window.location.pathname);
   }
 });

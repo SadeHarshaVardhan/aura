@@ -33,7 +33,16 @@
         <a href="{{ url_for('elderly_page') }}"><i class="bi bi-person-heart"></i> Elderly</a>
       </li>
       <li class="{{ 'active' if active_page == 'tasks' else '' }}">
-        <a href="{{ url_for('tasks_page') }}"><i class="bi bi-check2-square"></i> Tasks &amp; Reminders</a>
+        <a href="{{ url_for('tasks_page') }}"><i class="bi bi-bell"></i> Reminders</a>
+      </li>
+      <li class="{{ 'active' if active_page == 'alarms' else '' }}">
+        <a href="{{ url_for('alarms_page') }}"><i class="bi bi-alarm"></i> Alarms</a>
+      </li>
+      <li class="{{ 'active' if active_page == 'people' else '' }}">
+        <a href="{{ url_for('people_page') }}"><i class="bi bi-people"></i> People</a>
+      </li>
+      <li class="{{ 'active' if active_page == 'activity' else '' }}">
+        <a href="{{ url_for('activity_page') }}"><i class="bi bi-clock-history"></i> Activity</a>
       </li>
       <li class="{{ 'active' if active_page == 'vision' else '' }}">
         <a href="{{ url_for('vision_page') }}"><i class="bi bi-camera-video"></i> Vision</a>
@@ -44,6 +53,7 @@
       <li class="{{ 'active' if active_page == 'assistant' else '' }}">
         <a href="{{ url_for('assistant_page') }}"><i class="bi bi-stars"></i> Aura</a>
       </li>
+      <li><button id="globalNotifyBtn" class="sidebar-action" type="button"><i class="bi bi-bell"></i><span>Enable notifications</span></button></li>
     </ul>
   </nav>
 
@@ -74,8 +84,12 @@
     </main>
   </div>
 
+  <div id="alarmToastHost" class="alarm-toast-host" aria-live="polite" aria-atomic="false"></div>
+
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
   <script src="{{ url_for('static', filename='js/main.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/alarms.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/reminders.js') }}"></script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

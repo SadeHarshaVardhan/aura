@@ -1,0 +1,6 @@
+{% extends "base.html" %}
+{% block title %}Activity{% endblock %}
+{% block content %}
+<div class="page-intro"><div><span class="eyebrow">HISTORY</span><h1 class="page-heading mb-1">Activity</h1><p class="text-muted mb-0">Recent profile and task changes recorded by AURA.</p></div></div>
+<section class="card-panel">{% if events %}<ul class="activity-list activity-list-full">{% for item in events %}<li><span class="activity-dot"></span><div><strong>{{ item.event }}</strong><span>{{ item.name }} · {{ item.user_type|capitalize }}</span></div><time>{{ item.timestamp }}</time></li>{% endfor %}</ul>{% else %}<p class="empty-state">No activity has been recorded yet.</p>{% endif %}</section>
+{% endblock %}

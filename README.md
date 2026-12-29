@@ -9,6 +9,28 @@ external database required.
 
 ## Features
 
+- **Dashboard and navigation** — the home page brings together today's
+  schedule, upcoming one-off reminders, recent profile activity, and quick
+  links. People and Activity pages provide a combined profile directory and
+  cross-profile history.
+- **Reminder management** (`/tasks`) — create, edit, complete, and delete
+  one-off tasks and weekday-based recurring reminders for a selected profile.
+- **Interactive assessments in Aura chat** — choose a profile, topic, and
+  3, 5, or 10 questions. Aura asks one multiple-choice question at a time,
+  gives feedback after each answer, and records the final score in that
+  person's activity history. Open it with the Quiz button or ask “take a
+  quiz on fractions.” Question generation uses the configured AI provider.
+- **Persistent alarms** (`/alarms`) — create, edit, pause, delete, repeat,
+  snooze, and dismiss alarms. Definitions are saved in `data/alarms.json`;
+  a server-side checker keeps their due state while Flask is running, even
+  when no AURA page is open. Visual alerts and browser speech appear when an
+  AURA page is open. Browser notifications require permission. If the Flask
+  process is stopped, alarms are checked when it runs again.
+- **Chat scheduling stays separated** — explicit alarm requests such as
+  “set an alarm for 7:30” open an alarm confirmation card. “Remind me to…”
+  and task requests continue through the task confirmation flow. Asking what
+  alarms are active reads the alarm store without querying the AI provider.
+
 - **Profiles & tasks** — Student, Adult, and Elderly profiles with tasks,
   reminders, and a per-profile activity log.
 - **Daily reminders** (`/tasks`) — one-off tasks still take a date + time,
@@ -35,26 +57,32 @@ external database required.
     locally with [OpenAI Whisper](https://github.com/openai/whisper) (no
     cloud STT, no `ffmpeg` dependency — audio is decoded with Python's
     stdlib `wave` module).
+  - **Wake-word voice chat** — turn on **Listen for Aura**, then say “Aura”
+    followed by a request. The recognized text goes through the existing chat
+    flow. AURA does not save or upload wake-word audio to Flask; the browser's
+    speech-recognition service may process it. This works only while the
+    assistant page is open in a browser that supports speech recognition.
   - **Voice output** — Aura can speak its replies aloud using the browser's
     built-in Web Speech API (toggle with the speaker icon).
-  - **Timed reminders** — when the assistant page is open, due reminders
-    appear in chat and are spoken aloud; optional desktop notifications can be
-    enabled with the bell button. Recurring reminders trigger once per
-    scheduled day, and can be marked done from the chat notice. Keep the
-    assistant page open for reminders to be checked; they are not delivered
-    while the browser is closed.
+  - **Timed reminders** — while any AURA page is open, a generic alert reports
+    that a reminder is due. Its title and person appear in chat only after the
+    camera recognizes the matching registered person in that assistant
+    session. Recurring reminders trigger once per scheduled day and can be
+    marked done from the chat notice. Desktop notifications can be enabled
+    from the sidebar bell control.
   - **Compact camera widget** — a small camera icon opens an inline panel to
     register a face or turn on recognition right from the chat; a recognized
-    face is greeted by name and its pending tasks are read out as a normal
-    Aura message. A short "Opening camera..." animation covers the startup
-    lag instead of a frozen/blank preview.
+    face is greeted in the active conversation. The recognition event no
+    longer appends a full schedule dump or a redundant thread-switch message;
+    ask Aura for the person's schedule when you need it. A short "Opening
+    camera..." animation covers the startup lag instead of a frozen preview.
   - **Persistent, per-person chat threads** — the conversation is saved in
     the browser (`localStorage`), so switching tabs or reloading never loses
     it. When the camera recognizes a different registered person mid-chat,
-    Aura automatically swaps to *that person's own* chat thread (with a
-    "Switched to ..." divider); the thread switcher dropdown next to the
-    camera button lets you jump back to anyone's past conversation, or the
-    general chat, manually.
+    Aura opens that person's own thread; the thread switcher dropdown next to
+    the camera button lets you jump back to anyone's past conversation or the
+    general chat. Recognition keeps the message list compact and does not
+    clear and redraw the already active person's conversation.
 - **Vision page** (`/vision`) — big-screen camera features, one shared
   webcam, only one mode active at a time:
   - **Simulation** — Aura's YOLOv8 obstacle-distance service with independent
@@ -152,6 +180,7 @@ aura/
 ├── yolov8n.pt               # YOLOv8n weights used by the Aura obstacle simulation services
 ├── services/
 │   ├── json_database.py     # tiny JSON-file storage layer
+│   ├── alarm_service.py     # persistent alarm eligibility checks
 │   ├── ai_service.py        # chat/scheduling, backed by Groq or Google Gemini (AI_PROVIDER)
 │   ├── voice_service.py     # local Whisper speech-to-text
 │   ├── camera_service.py    # shared webcam + mode manager (one camera, one mode at a time)
@@ -159,6 +188,9 @@ aura/
 │   └── face_service.py      # Haar-cascade detection + LBPH face recognition
 ├── data/                   # auto-created JSON data + face sample images (gitignored)
 ├── templates/               # Jinja2 HTML templates
+│   ├── alarms.html          # alarm management
+│   ├── people.html          # combined profile directory
+│   ├── activity.html        # cross-profile activity history
 │   ├── assistant.html      # the full-page Aura chat (+ compact camera widget)
 │   └── vision.html         # Simulation / Register / Recognize big-screen page
 └── static/
@@ -167,6 +199,7 @@ aura/
         ├── main.js
         ├── tasks.js          # Add Task modal: one-time vs. daily-repeat fields
         ├── assistant.js      # chat (persisted per-person threads), @mention autocomplete, mic, TTS, compact camera widget
+        ├── wake_voice.js     # toggle-controlled browser wake-word listener
         └── vision.js         # Vision page: streaming, loading overlay, fullscreen toggle, recognize polling
 ```
 

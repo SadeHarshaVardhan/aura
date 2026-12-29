@@ -17,6 +17,12 @@
       <button id="camToggle" class="btn-speaker" type="button" aria-label="Toggle camera panel" title="Face recognition / registration">
         <i class="bi bi-camera-video"></i>
       </button>
+      <button id="wakeWordToggle" class="wake-word-toggle" type="button" aria-label="Start listening for Aura" aria-pressed="false" title="Toggle wake-word listening">
+        <i class="bi bi-mic"></i><span id="wakeWordStatus">Listen for Aura</span>
+      </button>
+      <button id="assessmentBtn" class="btn-speaker assessment-open-btn" type="button" aria-label="Start an interactive assessment" title="Start a quiz in chat">
+        <i class="bi bi-ui-checks"></i><span>Quiz</span>
+      </button>
       <button id="speakerToggle" class="btn-speaker" type="button" aria-label="Toggle spoken replies" title="Aura will speak replies aloud">
         <i class="bi bi-volume-up-fill"></i>
       </button>
@@ -25,6 +31,7 @@
       </button>
     </div>
   </div>
+  <div id="wakeVoicePrivacy" class="wake-voice-privacy d-none">Wake-word listening is on. AURA does not save or upload audio; your browser may use its speech-recognition service.</div>
 
   <div id="activePersonChip" class="active-person-chip d-none">
     <i class="bi bi-person-check-fill"></i>
@@ -82,32 +89,23 @@
       <label class="form-label small">Description</label>
       <input type="text" class="form-control form-control-sm" data-field="description">
     </div>
-    <div class="mb-2">
-      <label class="form-label small">Associated User</label>
-      <select class="form-select form-select-sm" data-field="user_choice">
-        <option value="" disabled>Select a user</option>
-        {% if chat_users.student %}
-        <optgroup label="Students">
-          {% for u in chat_users.student %}
-          <option value="student:{{ u.id }}">{{ u.name }}</option>
+    <div class="person-choice-section mb-3">
+      <div class="person-choice-question"><span class="choice-step">1</span><div><strong>Who is this for?</strong><small>Choose one person</small></div></div>
+      <input type="hidden" data-field="user_choice" value="">
+      <div class="person-choice-grid" role="group" aria-label="Choose a person">
+        {% for type, group in chat_users.items() %}
+          {% for u in group %}
+          <button type="button" class="person-choice-option" data-user-choice data-value="{{ type }}:{{ u.id }}" aria-pressed="false">
+            <span class="person-choice-avatar"><i class="bi {{ 'bi-mortarboard' if type == 'student' else 'bi-person-heart' if type == 'elderly' else 'bi-person' }}"></i></span>
+            <span class="person-choice-name">{{ u.name }}</span>
+            <small>{{ type|capitalize }}</small>
+            <i class="bi bi-check-circle-fill person-choice-check"></i>
+          </button>
           {% endfor %}
-        </optgroup>
-        {% endif %}
-        {% if chat_users.adult %}
-        <optgroup label="Adults">
-          {% for u in chat_users.adult %}
-          <option value="adult:{{ u.id }}">{{ u.name }}</option>
-          {% endfor %}
-        </optgroup>
-        {% endif %}
-        {% if chat_users.elderly %}
-        <optgroup label="Elderly">
-          {% for u in chat_users.elderly %}
-          <option value="elderly:{{ u.id }}">{{ u.name }}</option>
-          {% endfor %}
-        </optgroup>
-        {% endif %}
-      </select>
+        {% endfor %}
+      </div>
+      <p class="person-choice-error d-none" data-choice-error role="alert">Choose a person before confirming.</p>
+      {% if not chat_users.student and not chat_users.adult and not chat_users.elderly %}<p class="text-muted small mb-0">Add a person profile before scheduling a task.</p>{% endif %}
     </div>
     <div class="row g-2 mb-2">
       <div class="col-6">
@@ -126,6 +124,59 @@
   </div>
 </template>
 
+<template id="alarmConfirmTemplate">
+  <div class="chat-confirm-card alarm-confirm-card">
+    <div class="mb-2">
+      <label class="form-label small">Alarm label</label>
+      <input type="text" class="form-control form-control-sm" data-field="label" maxlength="80" required>
+    </div>
+    <div class="mb-2">
+      <label class="form-label small">Time</label>
+      <input type="time" class="form-control form-control-sm" data-field="time" required>
+    </div>
+    <div class="mb-2">
+      <label class="form-label small">Repeat on</label>
+      <div class="weekday-picker">
+        {% for label in ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] %}
+        <label class="weekday-check"><input type="checkbox" data-field="repeat-day" value="{{ loop.index0 }}"><span>{{ label }}</span></label>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="chat-confirm-actions">
+      <button type="button" class="btn btn-sm btn-outline-light" data-action="cancel">Cancel</button>
+      <button type="button" class="btn btn-sm btn-accent" data-action="confirm">Save alarm</button>
+    </div>
+  </div>
+</template>
+
+<template id="assessmentSetupTemplate">
+  <section class="chat-confirm-card assessment-setup-card">
+    <div class="assessment-card-heading"><span class="assessment-heading-icon"><i class="bi bi-lightning-charge"></i></span><div><strong>Interactive assessment</strong><small>Choose a person, topic, and length.</small></div></div>
+    <input type="hidden" data-field="user_choice" value="">
+    <div class="mb-3">
+      <div class="person-choice-question"><span class="choice-step">1</span><div><strong>Who is taking it?</strong><small>Select one person</small></div></div>
+      <div class="person-choice-grid" role="group" aria-label="Choose who takes the assessment">
+        {% for type, group in chat_users.items() %}
+          {% for u in group %}
+          <button type="button" class="person-choice-option" data-user-choice data-value="{{ type }}:{{ u.id }}" aria-pressed="false">
+            <span class="person-choice-avatar"><i class="bi {{ 'bi-mortarboard' if type == 'student' else 'bi-person-heart' if type == 'elderly' else 'bi-person' }}"></i></span>
+            <span class="person-choice-name">{{ u.name }}</span><small>{{ type|capitalize }}</small>
+            <i class="bi bi-check-circle-fill person-choice-check"></i>
+          </button>
+          {% endfor %}
+        {% endfor %}
+      </div>
+      <p class="person-choice-error d-none" data-choice-error role="alert">Choose a person to continue.</p>
+    </div>
+    <div class="row g-2">
+      <div class="col-md-8"><label class="form-label small" for="assessmentTopic">2 · Subject or topic</label><input id="assessmentTopic" class="form-control form-control-sm" data-field="topic" placeholder="e.g. fractions, photosynthesis" maxlength="120"></div>
+      <div class="col-md-4"><label class="form-label small" for="assessmentCount">Questions</label><select id="assessmentCount" class="form-select form-select-sm" data-field="question_count"><option value="3">3 questions</option><option value="5" selected>5 questions</option><option value="10">10 questions</option></select></div>
+    </div>
+    <p class="assessment-error d-none" data-assessment-error role="alert"></p>
+    <div class="chat-confirm-actions"><button type="button" class="btn btn-sm btn-outline-light" data-action="cancel">Cancel</button><button type="button" class="btn btn-sm btn-accent" data-action="start">Start assessment</button></div>
+  </section>
+</template>
+
 <script id="assistantBootstrapData" type="application/json">
   {
     "users": {{ mention_users|tojson }}
@@ -133,5 +184,6 @@
 </script>
 {% endblock %}
 {% block scripts %}
+<script src="{{ url_for('static', filename='js/wake_voice.js') }}"></script>
 <script src="{{ url_for('static', filename='js/assistant.js') }}"></script>
 {% endblock %}

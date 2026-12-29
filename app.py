@@ -7,13 +7,15 @@ No AI features in this phase.
 
 import os
 import re
+import importlib.util
+import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from dotenv import load_dotenv
 from flask import Flask, Response, flash, jsonify, redirect, render_template, request, url_for
 
-from services import ai_service, camera_service, face_service, reminder_service, voice_service
+from services import ai_service, alarm_service, camera_service, face_service, reminder_service, voice_service
 from services.json_database import JsonDatabase, JsonSettings
 
 load_dotenv()
@@ -30,6 +32,8 @@ db = {
     "elderly": JsonDatabase(os.path.join(DATA_DIR, "elderly.json")),
 }
 tasks_db = JsonDatabase(os.path.join(DATA_DIR, "tasks.json"))
+alarms_db = JsonDatabase(os.path.join(DATA_DIR, "alarms.json"))
+assessments_db = JsonDatabase(os.path.join(DATA_DIR, "assessments.json"))
 settings_db = JsonSettings(
     os.path.join(DATA_DIR, "settings.json"),
     defaults={"owner_name": "Owner", "time_format": "24h", "theme": "dark"},
@@ -225,6 +229,22 @@ def dashboard():
     counts["total"] = counts["students"] + counts["adults"] + counts["elderly"]
 
     todays_tasks, upcoming_reminders = get_today_and_upcoming()
+    recent_activity = []
+    for user_type, grouped_users in users.items():
+        for user in grouped_users:
+            for event in user.get("activity", []):
+                recent_activity.append({
+                    "name": user.get("name", "Unknown"),
+                    "user_type": user_type,
+                    "timestamp": event.get("timestamp", ""),
+                    "event": event.get("event", ""),
+                })
+    recent_activity.sort(key=lambda event: event["timestamp"], reverse=True)
+    alarm_count = sum(1 for alarm in alarms_db.all() if alarm.get("enabled", True))
+    ai_provider = os.environ.get("AI_PROVIDER", "groq").strip().lower()
+    ai_key_name = "GOOGLE_API_KEY" if ai_provider == "google" else "GROQ_API_KEY"
+    ai_ready = ai_provider in ("google", "groq") and bool(os.environ.get(ai_key_name))
+    voice_ready = importlib.util.find_spec("whisper") is not None
 
     return render_template(
         "dashboard.html",
@@ -232,6 +252,12 @@ def dashboard():
         counts=counts,
         todays_tasks=todays_tasks,
         upcoming_reminders=upcoming_reminders,
+        recent_activity=recent_activity[:6],
+        alarm_count=alarm_count,
+        camera_mode=camera_service.manager.get_mode(),
+        ai_ready=ai_ready,
+        ai_provider=ai_provider,
+        voice_ready=voice_ready,
     )
 
 
@@ -425,6 +451,40 @@ def tasks_page():
     )
 
 
+@app.route("/people")
+def people_page():
+    grouped = all_users_grouped()
+    faces = [attach_linked_name(face) for face in face_service.list_faces()]
+    face_by_user = {
+        (face.get("user_type"), face.get("user_id")): face
+        for face in faces if face.get("user_type") and face.get("user_id")
+    }
+    people = []
+    for user_type, users in grouped.items():
+        for user in users:
+            people.append({
+                "id": user["id"], "type": user_type, "name": user.get("name", "Unknown"),
+                "age": user.get("age"), "face": face_by_user.get((user_type, user["id"])),
+                "task_count": sum(1 for task in tasks_db.all()
+                                  if task.get("user_type") == user_type
+                                  and task.get("user_id") == user["id"]
+                                  and task_is_pending_now(task)),
+            })
+    return render_template("people.html", active_page="people", people=people)
+
+
+@app.route("/activity")
+def activity_page():
+    events = []
+    for user_type, users in all_users_grouped().items():
+        for user in users:
+            events.extend({"name": user.get("name", "Unknown"), "user_type": user_type,
+                           "timestamp": item.get("timestamp", ""), "event": item.get("event", "")}
+                          for item in user.get("activity", []))
+    events.sort(key=lambda event: event["timestamp"], reverse=True)
+    return render_template("activity.html", active_page="activity", events=events)
+
+
 def extract_repeat_days(data):
     """repeat_days comes from checkboxes - request.form (has .getlist) for
     the manual form, or a plain list in the chat-confirm JSON payload."""
@@ -448,6 +508,16 @@ def create_task(data):
     `data` just needs a `.get(key)` method (works for request.form or a dict).
     A task is either one-off (needs date+time) or a recurring reminder
     (repeat_days + time, no date needed) - like a phone clock alarm."""
+    record, errors = task_record(data)
+    if errors:
+        return None, errors
+
+    task = tasks_db.add(record)
+    log_activity(record["user_type"], record["user_id"], "Task added: {}".format(record["title"]))
+    return task, []
+
+
+def task_record(data):
     title = (data.get("title") or "").strip()
     description = (data.get("description") or "").strip()
     user_choice = data.get("user_choice") or ""
@@ -477,7 +547,7 @@ def create_task(data):
     if errors:
         return None, errors
 
-    task = tasks_db.add({
+    return ({
         "title": title,
         "description": description,
         "user_type": user_type,
@@ -487,9 +557,7 @@ def create_task(data):
         "completed": False,
         "repeat_days": repeat_days,
         "completed_dates": [],
-    })
-    log_activity(user_type, user_id, "Task added: {}".format(title))
-    return task, []
+    }, [])
 
 
 @app.route("/tasks/add", methods=["POST"])
@@ -501,6 +569,25 @@ def add_task():
         return redirect(url_for("tasks_page"))
 
     flash("Task '{}' added successfully.".format(task["title"]), "success")
+    return redirect(url_for("tasks_page"))
+
+
+@app.route("/tasks/edit/<task_id>", methods=["POST"])
+def edit_task(task_id):
+    task = tasks_db.get(task_id)
+    if not task:
+        flash("Task not found.", "error")
+        return redirect(url_for("tasks_page"))
+    record, errors = task_record(request.form)
+    if errors:
+        for err in errors:
+            flash(err, "error")
+    else:
+        record["completed"] = task.get("completed", False)
+        record["completed_dates"] = task.get("completed_dates", [])
+        tasks_db.update(task_id, record)
+        log_activity(record["user_type"], record["user_id"], "Task updated: {}".format(record["title"]))
+        flash("Task updated.", "success")
     return redirect(url_for("tasks_page"))
 
 
@@ -681,6 +768,43 @@ def chat():
     if not message:
         return respond_with({"type": "message", "reply": "Say something and I'll take a look."})
 
+    if ai_service.detect_assessment_request(message):
+        mentioned = extract_mentions(message)
+        selected_person = mentioned[0] if len(mentioned) == 1 else active_person
+        return respond_with({
+            "type": "assessment_setup",
+            "reply": "Let's set up an interactive assessment. Choose a person, topic, and question length.",
+            "assessment": {
+                "topic": ai_service.extract_assessment_topic(message),
+                "user_choice": "{}:{}".format(selected_person["type"], selected_person["id"])
+                if selected_person else "",
+            },
+        })
+
+    if ai_service.is_alarm_query(message):
+        active_alarms = [alarm for alarm in alarms_db.all() if alarm.get("enabled", True)]
+        if not active_alarms:
+            reply = "There are no active alarms. You can ask me to set one, or open the Alarms page."
+        else:
+            active_alarms.sort(key=lambda alarm: alarm.get("time", ""))
+            lines = ["Your active alarms:"]
+            for alarm in active_alarms:
+                days = sorted(alarm.get("repeat_days") or list(range(7)))
+                repeat = "Daily" if days == list(range(7)) else ", ".join(WEEKDAY_LABELS[day] for day in days)
+                lines.append("- {} at {} ({})".format(alarm.get("label", "Alarm"), alarm.get("time", ""), repeat))
+            reply = "\n".join(lines)
+        return respond_with({"type": "message", "reply": reply})
+
+    if ai_service.detect_alarm_create_intent(message):
+        alarm_details = ai_service.extract_alarm_details(message)
+        if not alarm_details:
+            return respond_with({"type": "message", "reply": "What time should the alarm ring? Try “set an alarm for 7:30 AM.”"})
+        return respond_with({
+            "type": "alarm_confirm",
+            "reply": "I found an alarm request. Check its time and repeat days before saving:",
+            "alarm": alarm_details,
+        })
+
     mentions = extract_mentions(message)
     if mentions:
         reply = "\n\n".join(format_person_schedule(m) for m in mentions)
@@ -736,6 +860,121 @@ def chat_confirm():
         except Exception:
             pass
     return jsonify({"success": True, "reply": reply})
+
+
+@app.route("/chat/confirm-alarm", methods=["POST"])
+def chat_confirm_alarm():
+    payload = request.get_json(silent=True) or {}
+    alarm, error = alarm_form_record(payload)
+    if error:
+        return jsonify({"success": False, "errors": [error]})
+    created = alarms_db.add(alarm)
+    reply = "Alarm saved: {} at {}.".format(created["label"], created["time"])
+    if payload.get("speak"):
+        try:
+            from services import esp32_speaker_service
+            esp32_speaker_service.speak_async(reply)
+        except Exception:
+            pass
+    return jsonify({"success": True, "reply": reply})
+
+
+def assessment_question_payload(assessment, index):
+    question = assessment["questions"][index]
+    return {
+        "index": index,
+        "number": index + 1,
+        "total": len(assessment["questions"]),
+        "question": question["question"],
+        "options": question["options"],
+    }
+
+
+@app.route("/assessments/start", methods=["POST"])
+def assessment_start():
+    payload = request.get_json(silent=True) or {}
+    user_type, _, user_id = (payload.get("user_choice") or "").partition(":")
+    user = find_user(user_type, user_id)
+    if not user:
+        return jsonify({"success": False, "error": "Choose a valid person first."}), 400
+    topic = (payload.get("topic") or "").strip()
+    try:
+        question_count = int(payload.get("question_count", 5))
+    except (TypeError, ValueError):
+        question_count = 5
+    try:
+        questions = ai_service.generate_assessment_questions(topic, question_count)
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    except Exception:
+        return jsonify({"success": False, "error": "Aura couldn't reach the AI provider. Check its API key and try again."}), 503
+
+    assessment = assessments_db.add({
+        "user_type": user_type,
+        "user_id": user_id,
+        "user_name": user["name"],
+        "topic": topic,
+        "questions": questions,
+        "current_index": 0,
+        "answers": [],
+        "score": 0,
+        "status": "in_progress",
+        "created_at": now().isoformat(timespec="seconds"),
+    })
+    return jsonify({
+        "success": True,
+        "assessment_id": assessment["id"],
+        "person_name": user["name"],
+        "topic": topic,
+        "question": assessment_question_payload(assessment, 0),
+    })
+
+
+@app.route("/assessments/<assessment_id>/answer", methods=["POST"])
+def assessment_answer(assessment_id):
+    assessment = assessments_db.get(assessment_id)
+    if not assessment or assessment.get("status") != "in_progress":
+        return jsonify({"success": False, "error": "This assessment is no longer active."}), 404
+    payload = request.get_json(silent=True) or {}
+    try:
+        index = int(payload.get("index"))
+        selected = int(payload.get("selected"))
+    except (TypeError, ValueError):
+        return jsonify({"success": False, "error": "Choose one answer."}), 400
+    if index != assessment.get("current_index") or not 0 <= selected < 4:
+        return jsonify({"success": False, "error": "That answer is no longer current."}), 409
+
+    question = assessment["questions"][index]
+    correct = selected == question["answer_index"]
+    answers = list(assessment.get("answers") or [])
+    answers.append({"index": index, "selected": selected, "correct": correct})
+    score = assessment.get("score", 0) + (1 if correct else 0)
+    next_index = index + 1
+    complete = next_index >= len(assessment["questions"])
+    fields = {"answers": answers, "score": score, "current_index": next_index}
+    if complete:
+        fields.update({"status": "completed", "completed_at": now().isoformat(timespec="seconds")})
+    assessments_db.update(assessment_id, fields)
+
+    if complete:
+        log_activity(
+            assessment["user_type"], assessment["user_id"],
+            "Assessment completed: {} ({}/{} correct)".format(
+                assessment["topic"], score, len(assessment["questions"]),
+            ),
+        )
+    response = {
+        "success": True,
+        "correct": correct,
+        "correct_option": question["answer_index"],
+        "explanation": question.get("explanation", ""),
+        "complete": complete,
+        "score": score,
+        "total": len(assessment["questions"]),
+    }
+    if not complete:
+        response["next_question"] = assessment_question_payload(assessment, next_index)
+    return jsonify(response)
 
 
 @app.route("/chat/voice", methods=["POST"])
@@ -798,6 +1037,126 @@ def reminders_dismiss(reminder_id):
     log_activity(task.get("user_type"), task.get("user_id"),
                  "Reminder dismissed: {}".format(task.get("title")))
     return jsonify({"success": True})
+
+
+# ---------- persistent alarms ----------
+
+@app.route("/alarms")
+def alarms_page():
+    alarms = alarms_db.all()
+    alarms.sort(key=lambda alarm: (not alarm.get("enabled", True), alarm.get("time", "")))
+    for alarm in alarms:
+        days = sorted(alarm.get("repeat_days") or list(range(7)))
+        alarm["repeat_label"] = "Daily" if days == list(range(7)) else ", ".join(WEEKDAY_LABELS[day] for day in days)
+    return render_template("alarms.html", active_page="alarms", alarms=alarms,
+                           weekday_labels=WEEKDAY_LABELS)
+
+
+def alarm_form_record(data, previous=None):
+    label = (data.get("label") or "").strip()
+    time_ = (data.get("time") or "").strip()
+    repeat_days = extract_repeat_days(data)
+    if not repeat_days:
+        repeat_days = list(range(7))
+    if not label:
+        return None, "Alarm label is required."
+    try:
+        datetime.strptime(time_, "%H:%M")
+    except ValueError:
+        return None, "Choose a valid alarm time."
+    return {
+        "label": label, "time": time_, "repeat_days": repeat_days,
+        "enabled": (data.get("enabled") == "on") if hasattr(data, "getlist") else bool(data.get("enabled", True)),
+        "last_fired_date": (previous or {}).get("last_fired_date", ""),
+        "snoozed_until": "",
+    }, None
+
+
+@app.route("/alarms/add", methods=["POST"])
+def add_alarm():
+    alarm, error = alarm_form_record(request.form)
+    if error:
+        flash(error, "error")
+    else:
+        alarms_db.add(alarm)
+        flash("Alarm saved.", "success")
+    return redirect(url_for("alarms_page"))
+
+
+@app.route("/alarms/edit/<alarm_id>", methods=["POST"])
+def edit_alarm(alarm_id):
+    previous = alarms_db.get(alarm_id)
+    if not previous:
+        flash("Alarm not found.", "error")
+        return redirect(url_for("alarms_page"))
+    alarm, error = alarm_form_record(request.form, previous)
+    if error:
+        flash(error, "error")
+    else:
+        alarms_db.update(alarm_id, alarm)
+        flash("Alarm updated.", "success")
+    return redirect(url_for("alarms_page"))
+
+
+@app.route("/alarms/toggle/<alarm_id>", methods=["POST"])
+def toggle_alarm(alarm_id):
+    alarm = alarms_db.get(alarm_id)
+    if alarm:
+        alarms_db.update(alarm_id, {"enabled": not alarm.get("enabled", True)})
+        flash("Alarm {}.".format("enabled" if not alarm.get("enabled", True) else "disabled"), "success")
+    return redirect(url_for("alarms_page"))
+
+
+@app.route("/alarms/delete/<alarm_id>", methods=["POST"])
+def delete_alarm(alarm_id):
+    alarms_db.delete(alarm_id)
+    flash("Alarm deleted.", "success")
+    return redirect(url_for("alarms_page"))
+
+
+@app.route("/alarms/due")
+def alarms_due():
+    today = today_str()
+    ringing = [alarm for alarm in alarms_db.all()
+               if alarm.get("enabled", True) and alarm.get("ringing_date") == today]
+    if not ringing:
+        ringing = alarm_service.eligible_alarms(alarms_db.all(), now())
+    return jsonify({"alarms": ringing})
+
+
+@app.route("/alarms/<alarm_id>/dismiss", methods=["POST"])
+def dismiss_alarm(alarm_id):
+    alarm = alarms_db.get(alarm_id)
+    if not alarm:
+        return jsonify({"success": False}), 404
+    alarms_db.update(alarm_id, {"last_fired_date": today_str(), "snoozed_until": "", "ringing_date": ""})
+    return jsonify({"success": True})
+
+
+@app.route("/alarms/<alarm_id>/snooze", methods=["POST"])
+def snooze_alarm(alarm_id):
+    if not alarms_db.get(alarm_id):
+        return jsonify({"success": False}), 404
+    alarms_db.update(alarm_id, {"snoozed_until": (now().replace(second=0, microsecond=0) + timedelta(minutes=5)).isoformat(), "ringing_date": ""})
+    return jsonify({"success": True})
+
+
+def alarm_scheduler_loop():
+    """Persist due state while Flask is running, regardless of open pages."""
+    while True:
+        current = now()
+        for alarm in alarm_service.eligible_alarms(alarms_db.all(), current):
+            alarms_db.update(alarm["id"], {"ringing_date": current.date().isoformat()})
+        time.sleep(10)
+
+
+def start_alarm_scheduler():
+    if os.environ.get("AURA_DISABLE_ALARM_SCHEDULER") == "1":
+        return
+    # In Flask's debug reloader, only start in the serving child process.
+    if app.debug and os.environ.get("WERKZEUG_RUN_MAIN") != "true":
+        return
+    threading.Thread(target=alarm_scheduler_loop, name="aura-alarm-scheduler", daemon=True).start()
 
 
 @app.route("/assistant")
@@ -947,20 +1306,26 @@ def vision_recognize_status():
     _recognize_last_greet[face_id] = now_ts
     _recognize_event_id += 1
 
+    display_name = face["name"]
     schedule_text = None
-    if face.get("user_type") and face.get("user_id") and find_user(face["user_type"], face["user_id"]):
+    if face.get("user_type") and face.get("user_id"):
+        linked_user = find_user(face["user_type"], face["user_id"])
+    else:
+        linked_user = None
+    if linked_user:
+        display_name = linked_user.get("name") or display_name
         schedule_text = format_person_schedule(
-            {"type": face["user_type"], "id": face["user_id"], "name": face["name"]}
+            {"type": face["user_type"], "id": face["user_id"], "name": display_name}
         )
 
     return jsonify({
         "active": True,
         "event": {
             "event_id": _recognize_event_id,
-            "name": face["name"],
+            "name": display_name,
             "user_type": face.get("user_type") or None,
             "user_id": face.get("user_id") or None,
-            "greeting": "Hey, hi {}!".format(face["name"]),
+            "greeting": "Hey, hi {}!".format(display_name),
             "schedule_text": schedule_text,
         },
     })
@@ -1021,4 +1386,6 @@ if __name__ == "__main__":
     # host="0.0.0.0": listen on all interfaces so the app is reachable both
     # at http://127.0.0.1:5000 and at http://<this-machine's-LAN-ip>:5000.
     port = int(os.environ.get("PORT", 5000))
+    app.debug = True
+    start_alarm_scheduler()
     app.run(host="0.0.0.0", port=port, debug=True, threaded=True)

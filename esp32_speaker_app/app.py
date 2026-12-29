@@ -896,21 +896,32 @@ def vision_recognize_status():
     _recognize_last_greet[face_id] = now_ts
     _recognize_event_id += 1
 
+    display_name = face["name"]
     schedule_text = None
-    if face.get("user_type") and face.get("user_id") and find_user(face["user_type"], face["user_id"]):
+    if face.get("user_type") and face.get("user_id"):
+        linked_user = find_user(face["user_type"], face["user_id"])
+    else:
+        linked_user = None
+    if linked_user:
+        display_name = linked_user.get("name") or display_name
         schedule_text = format_person_schedule(
-            {"type": face["user_type"], "id": face["user_id"], "name": face["name"]}
+            {"type": face["user_type"], "id": face["user_id"], "name": display_name}
         )
 
-    greeting = "Hey, hi {}!".format(face["name"])
+    greeting = "Hey, hi {}!".format(display_name)
     if request.args.get("speak") in ("1", "true"):
-        esp32_speaker_service.speak_async(greeting)
+        speaker_text = greeting
+        if schedule_text:
+            # Keep this as one speech job so the ESP32 says the greeting and
+            # the recognized person's current tasks in the same response.
+            speaker_text += " " + schedule_text.replace("\n", ". ")
+        esp32_speaker_service.speak_async(speaker_text)
 
     return jsonify({
         "active": True,
         "event": {
             "event_id": _recognize_event_id,
-            "name": face["name"],
+            "name": display_name,
             "user_type": face.get("user_type") or None,
             "user_id": face.get("user_id") or None,
             "greeting": greeting,

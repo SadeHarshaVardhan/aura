@@ -1,84 +1,40 @@
 {% extends "base.html" %}
-{% block title %}Dashboard{% endblock %}
+{% block title %}Home{% endblock %}
 {% block content %}
-<div class="d-flex justify-content-between align-items-start flex-wrap gap-3 mb-4">
+<section class="dashboard-hero">
   <div>
-    <h1 class="page-heading">Welcome to AURA, {{ settings.owner_name }}</h1>
-    <p class="text-muted mb-0">Here's what's happening today.</p>
+    <div class="eyebrow"><span class="status-dot"></span> YOUR PERSONAL COMPANION</div>
+    <h1 class="page-heading">Good to see you, {{ settings.owner_name }}.</h1>
+    <p class="text-muted mb-0">Your day, people, and reminders in one place.</p>
   </div>
-  <div class="dropdown">
-    <button class="btn btn-accent dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">
-      <i class="bi bi-plus-lg"></i> Quick Add User
-    </button>
-    <ul class="dropdown-menu dropdown-menu-end">
-      <li><a class="dropdown-item" href="{{ url_for('students_page', add=1) }}"><i class="bi bi-mortarboard me-2"></i>Student</a></li>
-      <li><a class="dropdown-item" href="{{ url_for('adults_page', add=1) }}"><i class="bi bi-person me-2"></i>Adult</a></li>
-      <li><a class="dropdown-item" href="{{ url_for('elderly_page', add=1) }}"><i class="bi bi-person-heart me-2"></i>Elderly</a></li>
-    </ul>
-  </div>
+  <a class="btn btn-accent" href="{{ url_for('assistant_page') }}"><i class="bi bi-stars me-1"></i> Talk to Aura</a>
+</section>
+
+<div class="row g-3 mb-4 dashboard-stats">
+  <div class="col-6 col-xl-3"><a class="stat-card stat-card-link" href="{{ url_for('people_page') }}"><span class="stat-icon"><i class="bi bi-people"></i></span><span class="stat-value">{{ counts.total }}</span><span class="stat-label">People</span></a></div>
+  <div class="col-6 col-xl-3"><a class="stat-card stat-card-link" href="{{ url_for('tasks_page') }}"><span class="stat-icon"><i class="bi bi-check2-square"></i></span><span class="stat-value">{{ todays_tasks|length }}</span><span class="stat-label">Due today</span></a></div>
+  <div class="col-6 col-xl-3"><a class="stat-card stat-card-link" href="{{ url_for('alarms_page') }}"><span class="stat-icon"><i class="bi bi-alarm"></i></span><span class="stat-value">{{ alarm_count }}</span><span class="stat-label">Active alarms</span></a></div>
+  <div class="col-6 col-xl-3"><a class="stat-card stat-card-link" href="{{ url_for('vision_page') }}"><span class="stat-icon"><i class="bi bi-camera-video"></i></span><span class="stat-value stat-status">{{ 'Camera active' if camera_mode and camera_mode != 'off' else 'Camera ready' }}</span><span class="stat-label">Vision system</span></a></div>
 </div>
 
-<div class="row g-3 mb-4">
-  <div class="col-6 col-md-3">
-    <div class="stat-card">
-      <div class="stat-value">{{ counts.total }}</div>
-      <div class="stat-label">Total Users</div>
-    </div>
-  </div>
-  <div class="col-6 col-md-3">
-    <div class="stat-card">
-      <div class="stat-value">{{ counts.students }}</div>
-      <div class="stat-label">Students</div>
-    </div>
-  </div>
-  <div class="col-6 col-md-3">
-    <div class="stat-card">
-      <div class="stat-value">{{ counts.adults }}</div>
-      <div class="stat-label">Adults</div>
-    </div>
-  </div>
-  <div class="col-6 col-md-3">
-    <div class="stat-card">
-      <div class="stat-value">{{ counts.elderly }}</div>
-      <div class="stat-label">Elderly</div>
-    </div>
-  </div>
-</div>
+<div class="system-status-strip mb-4"><span class="eyebrow mb-0">SYSTEM STATUS</span><span class="system-status-item"><i class="bi {{ 'bi-check-circle-fill' if ai_ready else 'bi-exclamation-circle' }}"></i> AI {{ 'connected · ' ~ ai_provider|capitalize if ai_ready else 'needs API key' }}</span><span class="system-status-item"><i class="bi {{ 'bi-mic-fill' if voice_ready else 'bi-mic-mute' }}"></i> Voice {{ 'ready' if voice_ready else 'Whisper not installed' }}</span><span class="system-status-item"><i class="bi bi-camera-video-fill"></i> Camera {{ camera_mode if camera_mode and camera_mode != 'off' else 'idle' }}</span></div>
 
-<div class="row g-3">
-  <div class="col-md-6">
-    <div class="card-panel">
-      <h2 class="panel-title"><i class="bi bi-calendar-day"></i> Today's Tasks</h2>
-      {% if todays_tasks %}
-        <ul class="list-plain">
-          {% for t in todays_tasks %}
-            <li>
-              <span class="fw-semibold">{{ t.time }}</span> &mdash; {{ t.title }}
-              <span class="text-muted">({{ t.user_name }})</span>
-            </li>
-          {% endfor %}
-        </ul>
-      {% else %}
-        <p class="empty-state">No tasks scheduled for today.</p>
-      {% endif %}
-    </div>
-  </div>
-  <div class="col-md-6">
-    <div class="card-panel">
-      <h2 class="panel-title"><i class="bi bi-bell"></i> Upcoming Reminders</h2>
-      {% if upcoming_reminders %}
-        <ul class="list-plain">
-          {% for t in upcoming_reminders %}
-            <li>
-              <span class="fw-semibold">{{ t.date }} {{ t.time }}</span> &mdash; {{ t.title }}
-              <span class="text-muted">({{ t.user_name }})</span>
-            </li>
-          {% endfor %}
-        </ul>
-      {% else %}
-        <p class="empty-state">No upcoming reminders.</p>
-      {% endif %}
-    </div>
-  </div>
+<div class="dashboard-grid">
+  <section class="card-panel dashboard-main-panel">
+    <div class="section-heading"><div><span class="eyebrow">YOUR SCHEDULE</span><h2 class="panel-title mb-0">Today</h2></div><a class="subtle-link" href="{{ url_for('tasks_page') }}">All reminders <i class="bi bi-arrow-up-right"></i></a></div>
+    {% if todays_tasks %}<ul class="schedule-list">{% for task in todays_tasks %}<li><span class="schedule-time">{{ task.time }}</span><span class="schedule-mark"></span><div class="schedule-copy"><strong>{{ task.title }}</strong><span>{{ task.user_name }}{% if task.description %} · {{ task.description }}{% endif %}</span></div></li>{% endfor %}</ul>{% else %}<p class="empty-state">A clear day. Nothing scheduled yet.</p>{% endif %}
+  </section>
+  <section class="card-panel">
+    <div class="section-heading"><div><span class="eyebrow">UP NEXT</span><h2 class="panel-title mb-0">Upcoming reminders</h2></div><i class="bi bi-bell panel-heading-icon"></i></div>
+    {% if upcoming_reminders %}<ul class="list-plain compact-list">{% for task in upcoming_reminders %}<li><span class="reminder-date">{{ task.date }} <b>{{ task.time }}</b></span><strong>{{ task.title }}</strong><span class="text-muted small">{{ task.user_name }}</span></li>{% endfor %}</ul>{% else %}<p class="empty-state">No upcoming one-time reminders.</p>{% endif %}
+  </section>
+  <section class="card-panel">
+    <div class="section-heading"><div><span class="eyebrow">AURA</span><h2 class="panel-title mb-0">Quick access</h2></div><i class="bi bi-stars panel-heading-icon"></i></div>
+    <div class="quick-action-grid"><a href="{{ url_for('assistant_page') }}"><i class="bi bi-chat-dots"></i><span>Assistant</span><small>Chat or schedule</small></a><a href="{{ url_for('vision_page') }}"><i class="bi bi-camera-video"></i><span>Vision</span><small>{{ 'Camera is ' ~ camera_mode if camera_mode and camera_mode != 'off' else 'Camera controls' }}</small></a><a href="{{ url_for('people_page') }}"><i class="bi bi-person-vcard"></i><span>People</span><small>Profiles and schedules</small></a><a href="{{ url_for('alarms_page') }}"><i class="bi bi-alarm"></i><span>Alarms</span><small>Manage wake-up alarms</small></a></div>
+  </section>
+  <section class="card-panel">
+    <div class="section-heading"><div><span class="eyebrow">RECENT</span><h2 class="panel-title mb-0">Activity</h2></div><a class="subtle-link" href="{{ url_for('activity_page') }}">View all <i class="bi bi-arrow-up-right"></i></a></div>
+    {% if recent_activity %}<ul class="activity-list">{% for item in recent_activity %}<li><span class="activity-dot"></span><div><strong>{{ item.event }}</strong><span>{{ item.name }} · {{ item.timestamp }}</span></div></li>{% endfor %}</ul>{% else %}<p class="empty-state">Activity will show here as you use AURA.</p>{% endif %}
+  </section>
 </div>
 {% endblock %}
